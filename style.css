@@ -322,3 +322,8 @@ sup .frac { font-size: 1em; }
 }
 .r-bottom > * { min-width: 0; }
 @media (max-width: 760px) { .r-keys { grid-template-columns: repeat(5, 1fr); } .r-aim .eq { min-width: 100%; } }
+.prof-name-row { display: flex; align-items: baseline; gap: 14px; }
+.prof-name-row .link { white-space: nowrap; font-size: 13px; }
+a.brand { color: inherit; text-decoration: none; }
+a.brand:hover { text-decoration: underline; text-underline-offset: 3px; }
+.conn { position: sticky; top: 0; z-index: 5; background: #fff6d6; border-bottom: 1px solid #ecd78a; padding: 9px 24px; font-size: 14px; text-align: center; }

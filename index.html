@@ -8,7 +8,7 @@
 </head>
 <body>
   <header class="top">
-    <span class="brand">Duelo de gráficos</span>
+    <a id="home" class="brand" href="./">Duelo de gráficos</a>
     <div class="top-right">
       <button id="quit" class="link" hidden>Abandonar</button>
       <button id="me" class="me" title="Tu perfil">
@@ -18,6 +18,8 @@
       </button>
     </div>
   </header>
+
+  <div id="conn" class="conn" hidden></div>
 
   <!-- Configuración -->
   <main id="setup" class="screen">
@@ -161,7 +163,10 @@
         <button id="prof-remove" class="link">Quitar</button>
       </div>
       <div class="prof-main">
-        <input id="prof-name" class="prof-name" type="text" maxlength="24" placeholder="Tu nombre" autocomplete="off">
+        <div class="prof-name-row">
+          <input id="prof-name" class="prof-name" type="text" maxlength="24" placeholder="Tu nombre" autocomplete="off">
+          <button id="prof-random" class="link">Otro al azar</button>
+        </div>
         <div class="prof-level"><span id="prof-level"></span><span id="prof-xp" class="note"></span></div>
         <div class="xpbar"><div id="prof-xpbar"></div></div>
       </div>

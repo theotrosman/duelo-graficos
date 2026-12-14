@@ -27,12 +27,22 @@ function load() {
   } catch { return blank(); }
 }
 
+const ANIMALS = ["Carpincho", "Yaguareté", "Hornero", "Tatú", "Puma", "Cóndor", "Zorro", "Guanaco", "Ñandú", "Pingüino", "Lobo marino", "Chajá"];
+const TRAITS = ["Lineal", "Cuadrático", "Asintótico", "Exponencial", "Logarítmico", "Derivable", "Continuo", "Acotado", "Periódico", "Integrable", "Racional", "Creciente"];
+export const randomName = () =>
+  `${ANIMALS[Math.floor(Math.random() * ANIMALS.length)]} ${TRAITS[Math.floor(Math.random() * TRAITS.length)]}`;
+
 export const profile = load();
+// Cada uno arranca con un nombre al azar (se puede cambiar en el perfil)
+if (!profile.name.trim()) {
+  profile.name = randomName();
+  try { localStorage.setItem(KEY, JSON.stringify(profile)); } catch {}
+}
 export const save = () => {
   try { localStorage.setItem(KEY, JSON.stringify(profile)); }
   catch { toast("No se pudo guardar el perfil (¿foto muy pesada?)."); }
 };
-export const displayName = () => profile.name.trim() || "Vos";
+export const displayName = () => profile.name.trim() || "Jugador";
 
 // ---------- niveles ----------
 

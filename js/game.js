@@ -3,10 +3,10 @@ import { FAMILIES, byId, perturb } from "./families.js";
 import { makePlot, accuracy, verticalOffset, VIEW } from "./plot.js";
 import { rootsOf, pretty } from "./roots.js";
 import { hostRoom, joinRoom, newCode, cleanCode } from "./net.js";
-import { initRoyale, startSolo, hostRoyale, joinRoyale, leaveRoyale, royaleActive } from "./royale.js";
+import { initRoyale, startSolo, hostRoyale, joinRoyale, leaveRoyale, royaleActive, restoreRoyale } from "./royale.js";
 import {
   profile, save, displayName, levelOf, onChange, ACHIEVEMENTS, unlockedNow, check,
-  recordRound, recordMatch, recordPractice, recordRoyale, readAvatar, safeAvatar, avatarEl, toast,
+  recordRound, recordMatch, recordPractice, recordRoyale, readAvatar, safeAvatar, avatarEl, toast, randomName,
 } from "./profile.js";
 
 const $ = (id) => document.getElementById(id);
@@ -178,6 +178,21 @@ function renderProfile() {
 }
 
 $("me").onclick = () => { renderProfile(); show("profile"); };
+$("home").onclick = (e) => {
+  e.preventDefault();
+  const playing = (m && !m.ended && !$("match").hidden) || royaleActive() || !$("lobby").hidden;
+  if (playing && !confirm("¿Salir de la partida?")) return;
+  if (royaleActive()) return leaveRoyale();
+  if (m || net) return leaveRoom();
+  renderSetup();
+  show("setup");
+};
+$("prof-random").onclick = () => {
+  profile.name = randomName();
+  save();
+  renderMe();
+  renderProfile();
+};
 $("prof-back").onclick = () => { renderSetup(); show("setup"); };
 $("prof-name").addEventListener("input", (e) => {
   profile.name = e.target.value.slice(0, 24);
@@ -214,6 +229,9 @@ function leaveRoom(message = "") {
   }
   clearInterval(tick);
   clearTimeout(introTimer);
+  clearTimeout(waitTimer);
+  connBanner("");
+  sessionStorage.removeItem(SESSION);
   history.replaceState(null, "", location.pathname);
   mode = "bot";
   m = null;
@@ -231,35 +249,54 @@ function lobby({ title, text, link = "", status = "" }) {
   show("lobby");
 }
 
-async function createRoom() {
+async function createRoom(code = newCode(), restoring = false) {
   mode = "host";
-  const code = newCode();
   const link = `${location.origin}${location.pathname}?sala=${code}`;
-  lobby({ title: `Sala ${code}`, text: "Mandale este link a tu rival. La partida arranca sola cuando entre.", link, status: "Abriendo la sala…" });
+  if (!restoring) lobby({ title: `Sala ${code}`, text: "Mandale este link a tu rival. La partida arranca sola cuando entre.", link, status: "Abriendo la sala…" });
+  net = { peer: null, link: null, opp: null, code };
   try {
-    const peer = await hostRoom(code, {
-      onGuest: (link) => {
-        net.link = link;
-        wire(link);
-        startMatch(matchConfig());
-      },
-      onError: (msg) => { if (mode === "host") leaveRoom(msg); },
-    });
-    net = { peer, link: null, opp: null };
-    $("lobby-status").textContent = "Esperando que entre tu rival…";
+    const peer = await hostRoom(code, { onGuest: attachGuest, retries: restoring ? 12 : 0 });
+    if (!net) { peer.destroy(); return; }
+    net.peer = peer;
+    if (!restoring) $("lobby-status").textContent = "Esperando que entre tu rival…";
   } catch (e) {
     leaveRoom(e.message);
   }
 }
 
+// Entra (o vuelve) el rival
+function attachGuest(link) {
+  if (!net) return link.close();
+  if (net.link) net.link.close(); // conexión vieja
+  net.link = link;
+  clearTimeout(waitTimer);
+  connBanner("");
+  wire(link);
+  if (!m) return startMatch(matchConfig());
+  // vuelve a una partida en curso: le mando todo
+  m.ready.opp = false;
+  m.rematch.opp = false;
+  const r = m.r;
+  link.send({
+    t: "resync", cfg: m.cfg,
+    lives: { host: m.lives.you, guest: m.lives.opp },
+    history: m.history, ended: !!m.ended,
+    n: m.round, family: r ? r.family.id : null, params: r ? r.params : null,
+    startedAgo: r ? (Date.now() - r.started) / 1000 : 0,
+    guestText: r && r.opp ? r.opp.text : null,
+    over: r ? r.over : false, hostText: r && r.over && r.you ? r.you.text : null,
+  });
+  if (r && !r.over && r.you) link.send({ t: "oppdone" });
+}
+
 async function enterRoom(code) {
   mode = "guest";
   lobby({ title: `Sala ${code}`, text: "Conectando con tu rival…" });
-  net = { peer: null, link: null, opp: null };
+  net = { peer: null, link: null, opp: null, code };
   try {
-    const res = await joinRoom(code, { onError: (msg) => { if (mode === "guest") leaveRoom(msg); } });
+    const res = await joinRoom(code);
     if (!net) { res.peer.destroy(); return; } // canceló mientras conectaba
-    net = { ...res, opp: null };
+    net = { ...res, opp: null, code };
     wire(res.link);
     $("lobby-text").textContent = "Conectado. Esperando que arranque la partida…";
   } catch (e) {
@@ -275,7 +312,12 @@ $("copy").onclick = async () => {
 $("lobby-cancel").onclick = () => (royaleActive() ? leaveRoyale() : leaveRoom());
 
 function wire(link) {
-  link.onClose = () => { if (net) leaveRoom("Tu rival se fue de la sala."); };
+  link.onClose = () => {
+    if (!net || net.link !== link) return;
+    net.link = null;
+    if (mode === "host") waitForGuest();
+    else if (mode === "guest") reconnect();
+  };
   link.onMessage = (msg) => {
     if (!msg || typeof msg !== "object") return;
     const r = m && m.r;
@@ -290,6 +332,7 @@ function wire(link) {
       }
       // anfitrión -> invitado
       case "start": startMatch(msg.cfg); break;
+      case "resync": resync(msg); break;
       case "round": if (byId[msg.family]) beginRound(byId[msg.family], msg.params, msg.n); break;
       case "oppdone":
         if (r && !r.over) $("opp-status").textContent = `${oppName()} ya respondió.`;
@@ -309,6 +352,7 @@ function wire(link) {
           const text = String(msg.text || "").slice(0, 300);
           r.opp = { text, fns: fnsOf(text) };
           if (!r.you) $("opp-status").textContent = `${oppName()} ya respondió.`;
+          saveSession();
           maybeEnd();
         }
         break;
@@ -343,6 +387,151 @@ function wire(link) {
     }
   };
   link.send({ t: "profile", name: displayName(), avatar: profile.avatar, level: levelOf(profile.xp).level });
+}
+
+const send = (msg) => { if (net && net.link) net.link.send(msg); };
+
+// ---------- cortes de conexión ----------
+
+const WAIT = 60; // segundos que se espera a que vuelva el otro
+let waitTimer = null;
+
+function connBanner(text) {
+  $("conn").textContent = text;
+  $("conn").hidden = !text;
+}
+
+// Anfitrión: la sala sigue abierta; si el rival no vuelve en un minuto, se termina
+function waitForGuest() {
+  const until = Date.now() + WAIT * 1000;
+  const step = () => {
+    if (!net || net.link) return;
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left <= 0) return leaveRoom(`${oppName() === "Tu rival" ? "Tu rival" : oppName()} no volvió.`);
+    connBanner(`${oppName() === "Tu rival" ? "Tu rival" : oppName()} se desconectó. Esperando que vuelva… ${left} s`);
+    waitTimer = setTimeout(step, 1000);
+  };
+  step();
+}
+
+// Invitado: reintenta entrar a la misma sala
+async function reconnect() {
+  const code = net.code;
+  const until = Date.now() + WAIT * 1000;
+  const old = net.peer;
+  setTimeout(() => old && old.destroy(), 100);
+  while (net && !net.link && Date.now() < until) {
+    connBanner("Se cortó la conexión. Reconectando…");
+    try {
+      const res = await joinRoom(code, { timeout: 8000 });
+      if (!net) { res.peer.destroy(); return; }
+      net.peer = res.peer;
+      net.link = res.link;
+      connBanner("");
+      wire(res.link);
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  if (net && !net.link) leaveRoom("No se pudo volver a la sala.");
+}
+
+// Invitado: el anfitrión manda el estado completo de la partida
+function resync(msg) {
+  if (!msg.cfg || !Array.isArray(msg.cfg.families)) return;
+  const cfg = { ...msg.cfg, families: msg.cfg.families.filter((id) => byId[id]) };
+  initMatch(cfg);
+  m.lives = { you: Number(msg.lives && msg.lives.guest) || 0, opp: Number(msg.lives && msg.lives.host) || 0 };
+  m.history = (Array.isArray(msg.history) ? msg.history : []).slice(0, 200).map((h) => ({
+    round: Number(h.round) || 0, prefix: String(h.prefix || ""), answer: String(h.answer || ""), plusC: String(h.plusC || ""),
+    youAcc: Number(h.oppAcc) || 0, oppAcc: Number(h.youAcc) || 0,
+    loser: h.loser === "you" ? "opp" : h.loser === "opp" ? "you" : null,
+  }));
+  updateLives();
+  if (msg.ended) { endMatch(); return; }
+  const family = byId[msg.family];
+  if (!family) return;
+  const n = Number(msg.n);
+  m.round = n - 1;
+  const memo = readMemo(n);
+  let mine = msg.guestText != null ? String(msg.guestText).slice(0, 300) : null;
+  // el anfitrión no llegó a recibir lo que mandé: se lo mando de nuevo
+  if (mine == null && memo.sent && !msg.over) {
+    mine = String(memo.sent.text).slice(0, 300);
+    send({ t: "submit", text: mine, n });
+  }
+  beginRound(family, msg.params, n, {
+    started: Date.now() - (Number(msg.startedAgo) || 0) * 1000,
+    typed: memo.typed,
+    you: mine != null ? { text: mine, at: 0 } : null,
+    opp: msg.over && msg.hostText != null ? { text: String(msg.hostText).slice(0, 300) } : null,
+    over: !!msg.over, hostLives: msg.lives,
+  });
+}
+
+// ---------- sesión (para no perder la partida si recargás) ----------
+
+const SESSION = "duelo-sesion";
+
+// El invitado no guarda la partida (la tiene el anfitrión), pero sí lo que
+// escribió y mandó, para no perderlo si recarga o si recarga el anfitrión.
+function guestMemo(patch) {
+  if (!net || !m) return;
+  let memo = {};
+  try { memo = JSON.parse(sessionStorage.getItem("duelo-invitado")) || {}; } catch {}
+  if (memo.code !== net.code || memo.n !== m.round) memo = { code: net.code, n: m.round };
+  Object.assign(memo, patch);
+  try { sessionStorage.setItem("duelo-invitado", JSON.stringify(memo)); } catch {}
+}
+function readMemo(n) {
+  try {
+    const memo = JSON.parse(sessionStorage.getItem("duelo-invitado"));
+    return memo && net && memo.code === net.code && memo.n === n ? memo : {};
+  } catch { return {}; }
+}
+
+function saveSession() {
+  if (mode === "guest" && m && m.r) guestMemo({ typed: [$("eq").value, $("eq2").value] });
+  if (!m || !["bot", "practice", "host"].includes(mode)) return;
+  const r = m.r;
+  const snap = {
+    mode, code: net && net.code, opp: net && net.opp,
+    m: { cfg: m.cfg, lives: m.lives, round: m.round, history: m.history, lastFamily: m.lastFamily, xp: m.xp, solved: m.solved, ended: !!m.ended },
+    r: r ? {
+      family: r.family.id, params: r.params, n: m.round, started: r.started,
+      you: r.you ? { text: r.you.text, at: r.you.at } : null,
+      opp: mode === "host" && r.opp ? { text: r.opp.text } : null,
+      over: r.over, tries: r.tries, warned: r.warned,
+      botParams: r.botPlan && r.botPlan.params, botAt: r.botPlan && r.botPlan.at,
+      typed: [$("eq").value, $("eq2").value],
+    } : null,
+  };
+  try { sessionStorage.setItem(SESSION, JSON.stringify(snap)); } catch {}
+}
+
+function restoreSession() {
+  let s;
+  try { s = JSON.parse(sessionStorage.getItem(SESSION)); } catch { return false; }
+  if (!s || !s.m || !["bot", "practice", "host"].includes(s.mode)) return false;
+  mode = s.mode;
+  if (mode === "host") {
+    createRoom(s.code, true);
+    if (s.opp) net.opp = s.opp;
+  }
+  initMatch(s.m.cfg);
+  Object.assign(m, { lives: s.m.lives, history: s.m.history, lastFamily: s.m.lastFamily, xp: s.m.xp, solved: s.m.solved, ended: s.m.ended });
+  m.round = s.m.round;
+  updateLives();
+  $("practice-count").textContent = `${m.solved} ${m.solved === 1 ? "resuelto" : "resueltos"}`;
+  if (mode === "host") waitForGuest();
+  if (m.ended) { endMatch(); return true; }
+  const family = s.r && byId[s.r.family];
+  if (family) {
+    m.round = s.r.n - 1;
+    beginRound(family, s.r.params, s.r.n, s.r);
+  } else nextRound();
+  return true;
 }
 
 // ---------- partida ----------
@@ -384,6 +573,12 @@ function setPlayers() {
 }
 
 function startMatch(cfg) {
+  initMatch(cfg);
+  if (mode === "host") send({ t: "start", cfg });
+  if (mode !== "guest") nextRound();
+}
+
+function initMatch(cfg) {
   const level = LEVELS.find((l) => l.id === cfg.level) || LEVELS[1];
   m = {
     cfg, level,
@@ -403,8 +598,6 @@ function startMatch(cfg) {
   $("end-status").textContent = "";
   updateLives();
   show("match");
-  if (mode === "host") net.link.send({ t: "start", cfg });
-  if (mode !== "guest") nextRound();
 }
 
 // Que la curva se vea bien dentro del cuadro
@@ -433,11 +626,12 @@ function nextRound() {
     if (ok) break;
   }
   const n = m.round + 1;
-  if (mode === "host") net.link.send({ t: "round", family: family.id, params, n });
+  if (mode === "host") send({ t: "round", family: family.id, params, n });
   beginRound(family, params, n);
 }
 
-function beginRound(family, params, n) {
+// saved: estado de la ronda para retomarla (recarga, reconexión)
+function beginRound(family, params, n, saved = null) {
   m.round = n;
   m.lastFamily = family.id;
   m.ready = { you: false, opp: false };
@@ -447,18 +641,19 @@ function beginRound(family, params, n) {
   m.r = {
     family, params, targets: targetsOf(family, params),
     given: family.given ? family.given(params) : null,
-    you: null, opp: null, started: performance.now() + introMs, over: false,
-    margin: margin(n), tries: 0,
+    you: null, opp: null, started: saved ? saved.started : Date.now() + introMs, over: false,
+    margin: margin(n), tries: saved ? saved.tries || 0 : 0, warned: saved ? saved.warned : undefined,
   };
 
   if (mode === "bot") {
     // Lo que va a contestar el bot, y cuándo
     const lv = m.level;
-    const p = Math.random() < lv.perfect ? { ...params }
-      : perturb(family, params, lv.mag, Math.random() < 0.5 ? lv.changes : Math.max(1, lv.changes - 1));
+    const p = saved && saved.botParams ? saved.botParams
+      : Math.random() < lv.perfect ? { ...params }
+        : perturb(family, params, lv.mag, Math.random() < 0.5 ? lv.changes : Math.max(1, lv.changes - 1));
     m.r.botPlan = {
-      text: family.text(p), fns: targetsOf(family, p),
-      at: Math.min(m.cfg.time - 2, lv.time[0] + Math.random() * (lv.time[1] - lv.time[0])),
+      text: family.text(p), fns: targetsOf(family, p), params: p,
+      at: saved && saved.botAt ? saved.botAt : Math.min(m.cfg.time - 2, lv.time[0] + Math.random() * (lv.time[1] - lv.time[0])),
     };
   }
 
@@ -488,15 +683,16 @@ function beginRound(family, params, n) {
   $("intro-text").textContent = family.calc ? family.prompt
     : family.double ? "Hay dos curvas: escribí las dos ecuaciones." : "Escribí la ecuación de la curva.";
   $("intro-given").innerHTML = givenHTML;
+  const introLeft = m.r.started - Date.now();
   $("intro").classList.remove("out");
-  $("intro").hidden = false;
+  $("intro").hidden = introLeft <= 0;
   introTimer = setTimeout(() => {
     $("intro").classList.add("out");
     introTimer = setTimeout(() => ($("intro").hidden = true), 250);
     if (!m || m.r.over || m.r.you) return;
     setInputs(true);
     $("eq").focus();
-  }, introMs);
+  }, Math.max(0, introLeft));
 
   $("eq-prefix").textContent = family.double ? "y₁ =" : family.prefix || "y =";
   $("eq2-wrap").hidden = !family.double;
@@ -510,18 +706,42 @@ function beginRound(family, params, n) {
   $("opp-status").textContent = mode === "bot" ? "El bot está pensando…"
     : mode === "practice" ? "" : `${oppName()} está escribiendo…`;
   show("match");
+
+  if (saved) {
+    // lo que tenías escrito
+    (saved.typed || []).forEach((v, i) => { const el = $(i ? "eq2" : "eq"); el.value = v || ""; el.dispatchEvent(new Event("input")); });
+    if (saved.you) {
+      m.r.you = { text: saved.you.text, fns: fnsOf(saved.you.text), at: saved.you.at };
+      setInputs(false);
+      $("opp-status").textContent = "Enviado. Esperando…";
+    }
+    if (saved.opp) {
+      m.r.opp = { text: saved.opp.text, fns: fnsOf(saved.opp.text) };
+      if (!saved.over) $("opp-status").textContent = `${oppName()} ya respondió.`;
+    }
+    if (saved.over) {
+      if (mode === "practice") { nextRound(); return; }
+      if (mode === "bot") m.r.opp = m.r.botPlan;
+      if (!m.r.you) m.r.you = { text: "", fns: [], at: m.cfg.time };
+      if (!m.r.opp) m.r.opp = { text: "", fns: [] };
+      m.r.applied = true; // ya se contó: solo se muestra
+      endRound(saved.hostLives);
+      return;
+    }
+  }
   draw();
 
   clearInterval(tick);
   tick = setInterval(onTick, 100);
   onTick();
+  saveSession();
 }
 
 function setInputs(on) {
   for (const id of ["eq", "eq2", "submit", "giveup"]) $(id).disabled = !on;
 }
 
-function elapsed() { return (performance.now() - m.r.started) / 1000; }
+function elapsed() { return (Date.now() - m.r.started) / 1000; }
 
 function onTick() {
   const r = m.r;
@@ -598,6 +818,7 @@ for (const [id, prev] of [["eq", "preview"], ["eq2", "preview2"]]) {
       catch { $(prev).classList.add("stale"); } // deja la última que se pudo leer
     }
     draw();
+    saveSession();
   });
   $(id).addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -660,8 +881,12 @@ function submit(timeUp = false) {
 
   r.you = { fns: g.fns, text: g.text, at: Math.max(0, elapsed()) };
   setInputs(false);
-  if (mode === "guest") net.link.send({ t: "submit", text: g.text, n: m.round });
-  if (mode === "host") net.link.send({ t: "oppdone" });
+  saveSession();
+  if (mode === "guest") {
+    guestMemo({ sent: { n: m.round, text: g.text } });
+    send({ t: "submit", text: g.text, n: m.round });
+  }
+  if (mode === "host") send({ t: "oppdone" });
   if (!r.opp) $("opp-status").textContent = mode === "bot" ? "Enviado. Esperando al bot…" : `Enviado. Esperando a ${oppName().toLowerCase() === "tu rival" ? "tu rival" : oppName()}…`;
   maybeEnd();
 }
@@ -754,22 +979,25 @@ function endRound(hostLives) {
 
   let loser = null;
   if (diff >= r.margin) loser = you.acc > opp.acc ? "opp" : "you";
+  // si la ronda se está retomando (recarga o reconexión) ya se contó: solo se muestra
+  const fresh = !r.applied;
+  r.applied = true;
   if (hostLives) {
-    m.lives = { you: hostLives.guest, opp: hostLives.host };
-  } else if (loser) {
+    m.lives = { you: Number(hostLives.guest) || 0, opp: Number(hostLives.host) || 0 };
+  } else if (loser && fresh) {
     m.lives[loser]--;
   }
-  if (mode === "host") {
-    net.link.send({ t: "result", n: m.round, text: r.you.text, lives: { host: m.lives.you, guest: m.lives.opp } });
+  if (mode === "host" && fresh) {
+    send({ t: "result", n: m.round, text: r.you.text, lives: { host: m.lives.you, guest: m.lives.opp } });
   }
 
-  const xp = recordRound({ acc: you.acc, family: r.family.id, at: r.you.at ?? m.cfg.time });
+  const xp = fresh ? recordRound({ acc: you.acc, family: r.family.id, at: r.you.at ?? m.cfg.time }) : 0;
   m.xp += xp;
 
   const answer = r.family.text(r.params);
   const note = r.family.note ? r.family.note(r.params) : "";
   const plusC = r.family.shiftFree ? " + C" : "";
-  m.history.push({ round: m.round, prefix: r.family.double ? "" : r.family.prefix || "y =", answer, plusC, youAcc: you.acc, oppAcc: opp.acc, loser });
+  if (fresh) m.history.push({ round: m.round, prefix: r.family.double ? "" : r.family.prefix || "y =", answer, plusC, youAcc: you.acc, oppAcc: opp.acc, loser });
 
   const blank = `<span class="note">sin respuesta</span>`;
   $("r-answer").innerHTML = math(answer) + plusC + (note ? ` <span class="note">${note}</span>` : "");
@@ -797,7 +1025,8 @@ function endRound(hostLives) {
   draw();
   $("next").focus();
 
-  if (mode === "bot" && !finished) {
+  saveSession();
+  if (mode === "bot" && !finished && fresh) {
     if (loser === "you" && Math.random() < 0.5) botSay(pick(["Fácil.", "Esa la tenía.", "Más rápido la próxima.", "Uno menos."]));
     if (loser === "opp" && Math.random() < 0.5) botSay(pick(["Bien ahí.", "Uh, esa me la ganaste.", "Buena.", "Ok, ok."]));
   }
@@ -816,7 +1045,7 @@ $("next").onclick = () => {
   if (mode === "bot") return nextRound();
   // online: arranca cuando los dos están listos
   m.ready.you = true;
-  net.link.send({ t: "ready" });
+  send({ t: "ready" });
   $("next").disabled = true;
   $("opp-status").textContent = `Esperando a ${oppName() === "Tu rival" ? "tu rival" : oppName()}…`;
   maybeNext();
@@ -839,15 +1068,18 @@ function endMatch() {
   $("history").innerHTML = m.history.map((h) => `
     <tr>
       <td>${h.round}</td>
-      <td>${h.prefix ? `<span class="note">${h.prefix}</span> ` : ""}${math(h.answer)}${h.plusC}</td>
-      <td class="${h.loser === "opp" ? "win" : ""}">${h.youAcc.toFixed(1)}%</td>
-      <td class="${h.loser === "you" ? "win" : ""}">${h.oppAcc.toFixed(1)}%</td>
+      <td>${h.prefix ? `<span class="note">${esc(h.prefix)}</span> ` : ""}${math(String(h.answer))}${esc(h.plusC || "")}</td>
+      <td class="${h.loser === "opp" ? "win" : ""}">${(Number(h.youAcc) || 0).toFixed(1)}%</td>
+      <td class="${h.loser === "you" ? "win" : ""}">${(Number(h.oppAcc) || 0).toFixed(1)}%</td>
       <td class="note">${h.loser ? (h.loser === "you" ? "perdiste una vida" : "perdió una vida") : ""}</td>
     </tr>`).join("");
 
   const before = levelOf(profile.xp).level;
-  const matchXp = recordMatch({ won, online: online(), level: m.level.id, livesLeft: m.lives.you, livesTotal: m.cfg.lives });
-  m.xp += matchXp;
+  if (!m.ended) {
+    m.ended = true;
+    const matchXp = recordMatch({ won, online: online(), level: m.level.id, livesLeft: m.lives.you, livesTotal: m.cfg.lives });
+    m.xp += matchXp;
+  }
   const L = levelOf(profile.xp);
   const news = unlockedNow.map((id) => ACHIEVEMENTS.find((a) => a.id === id)).filter(Boolean);
   $("end-xp").innerHTML = `
@@ -857,13 +1089,14 @@ function endMatch() {
 
   if (m.rematch.opp) $("end-status").textContent = `${name} quiere la revancha.`;
   show("end");
+  saveSession();
   if (mode === "bot") botSay(won ? pick(["gg. La próxima no te la dejo.", "gg, bien jugado."]) : pick(["gg.", "gg, otra?"]));
 }
 
 $("again").onclick = () => {
   if (mode === "bot") { startMatch(m.cfg); return; }
   m.rematch.you = true;
-  net.link.send({ t: "rematch" });
+  send({ t: "rematch" });
   $("end-status").textContent = m.rematch.opp ? "Arrancando…" : "Esperando que acepte la revancha…";
   maybeRematch();
 };
@@ -897,7 +1130,7 @@ function sendChat(text) {
   if (text && royaleSend) return royaleSend(text);
   if (!text || !m) return;
   addMsg("me", displayName(), text);
-  if (online() && net && net.link) net.link.send({ t: "chat", text });
+  if (online() && net && net.link) send({ t: "chat", text });
   if (mode === "bot" && Math.random() < 0.5) {
     botSay(pick(["jaja", "Concentrate en el gráfico.", "Ya vas a ver.", "Puede ser.", "Mmm."]), 1300);
   }
@@ -962,6 +1195,13 @@ initRoyale({
   record: recordRoyale,
   lobby,
   hostRoom,
+  joinRoom,
+  banner: (t) => connBanner(t),
+  token: () => {
+    let t = sessionStorage.getItem("duelo-token");
+    if (!t) { t = Math.random().toString(36).slice(2) + Date.now().toString(36); sessionStorage.setItem("duelo-token", t); }
+    return t;
+  },
 });
 $("r-leave").onclick = () => leaveRoyale();
 
@@ -972,4 +1212,4 @@ renderMe();
 renderSetup();
 const sala = new URLSearchParams(location.search).get("sala");
 if (sala) enterRoom(cleanCode(sala));
-else show("setup");
+else if (!restoreRoyale() && !restoreSession()) show("setup");

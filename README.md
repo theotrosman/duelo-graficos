@@ -18,9 +18,13 @@ Se escribe como en la calculadora: `2|x - 3| + 1`, `sqrt(x+4) - 2`, `2/(x-1) + 3
 
 Varios jugadores en un plano con obstáculos. Cada ronda todos escriben una función a la vez y eligen para qué lado tirar: el disparo sale de su posición siguiendo la forma de la curva y se frena en obstáculos, bordes y asíntotas. Si toca a alguien, le saca una vida; gana el último en pie. Se juega contra bots (que simulan sus disparos para apuntar) o en una sala con hasta 5 amigos, completando con bots.
 
+## Si se corta o recargás
+
+La partida no se pierde. Contra el bot y en práctica se guarda en la pestaña, y al recargar volvés a la misma ronda, con el mismo reloj y lo que tenías escrito. En el online, si se corta la conexión, el que queda espera un minuto y el otro vuelve a entrar solo. En el battle royale se te guarda el lugar.
+
 ## Perfil
 
-Nombre, foto, nivel, logros, estadísticas y tiempos del modo práctica. Se guarda en el navegador.
+Nombre (arranca uno al azar), foto, nivel, logros, estadísticas y tiempos del modo práctica. Se guarda en el navegador.
 
 ## Online
 

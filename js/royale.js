@@ -32,29 +32,42 @@ const round2 = (v) => Math.round(v * 100) / 100;
 
 // ---------- campo ----------
 
-export function makeField(nPlayers) {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    const players = [];
-    let ok = true;
-    for (let i = 0; i < nPlayers && ok; i++) {
-      let placed = false;
-      for (let t = 0; t < 200 && !placed; t++) {
-        const p = { x: round2(rnd(-FIELD.w + 2, FIELD.w - 2)), y: round2(rnd(-FIELD.h + 2, FIELD.h - 2)) };
-        if (players.every((q) => Math.hypot(p.x - q.x, p.y - q.y) > 9)) { players.push(p); placed = true; }
-      }
-      ok = placed;
+// Jugadores lo más separados posible (de muchos lugares al azar, se queda
+// con el más lejos de los demás) y obstáculos entre ellos, para que sirvan
+// de cobertura y no queden en un rincón.
+export function makeField(n) {
+  const M = 2.5;
+  const players = [];
+  for (let i = 0; i < n; i++) {
+    let best = null, bestD = -1;
+    for (let c = 0; c < 80; c++) {
+      // más margen a los costados para que entre el nombre
+      const p = { x: rnd(-FIELD.w + M + 2.5, FIELD.w - M - 2.5), y: rnd(-FIELD.h + M + 0.5, FIELD.h - M) };
+      const d = players.length ? Math.min(...players.map((q) => Math.hypot(p.x - q.x, (p.y - q.y) * 1.3))) : Math.random();
+      if (d > bestD) { bestD = d; best = p; }
     }
-    if (!ok) continue;
-    const obstacles = [];
-    const nObs = 7 + Math.floor(Math.random() * 5);
-    for (let t = 0; t < 400 && obstacles.length < nObs; t++) {
-      const o = { x: round2(rnd(-FIELD.w + 1, FIELD.w - 1)), y: round2(rnd(-FIELD.h + 1, FIELD.h - 1)), r: round2(rnd(1.4, 3.6)) };
-      if (players.every((p) => Math.hypot(p.x - o.x, p.y - o.y) > o.r + 2.5) &&
-          obstacles.every((q) => Math.hypot(q.x - o.x, q.y - o.y) > q.r + o.r + 0.5)) obstacles.push(o);
-    }
-    return { players, obstacles };
+    players.push({ x: round2(best.x), y: round2(best.y) });
   }
-  throw new Error("No se pudo armar el campo");
+  const obstacles = [];
+  const fits = (o) => Math.abs(o.x) < FIELD.w - 1 && Math.abs(o.y) < FIELD.h - 1 &&
+    players.every((p) => Math.hypot(p.x - o.x, p.y - o.y) > o.r + 3) &&
+    obstacles.every((q) => Math.hypot(q.x - o.x, q.y - o.y) > q.r + o.r + 1.2);
+  const want = Math.min(11, 4 + n);
+  for (let t = 0; t < 600 && obstacles.length < want; t++) {
+    let o;
+    if (n > 1 && t % 4 !== 3) {
+      // en el camino entre dos jugadores, un poco corrido
+      const a = pick(players), b = pick(players.filter((p) => p !== a));
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      const k = rnd(0.3, 0.7), off = rnd(-3, 3);
+      o = { x: a.x + dx * k - (dy / len) * off, y: a.y + dy * k + (dx / len) * off, r: rnd(1.3, 2.8) };
+    } else {
+      o = { x: rnd(-FIELD.w + 2, FIELD.w - 2), y: rnd(-FIELD.h + 2, FIELD.h - 2), r: rnd(1.3, 3) };
+    }
+    o = { x: round2(o.x), y: round2(o.y), r: round2(o.r) };
+    if (fits(o)) obstacles.push(o);
+  }
+  return { players, obstacles };
 }
 
 // ---------- disparos ----------
@@ -223,6 +236,7 @@ function makeCanvas(canvas) {
     // jugadores
     const r = Math.max(11, R_PLAYER * unit() * 1.15);
     state.players.forEach((p, i) => {
+      if (p.hidden) return;
       const seat = seats[i];
       const X = sx(p.x), Y = sy(p.y);
       ctx.save();
@@ -348,38 +362,70 @@ export async function hostRoyale(opts, code, link) {
   C.chat.on((text) => { C.chat.add("me", me.name, text); broadcast({ t: "r-chat", from: me.name, text }); });
   lobbyView();
   try {
-    G.peer = await C.hostRoom(code, {
-      max: 5,
-      accepting: () => G && !G.started,
-      onGuest: (l) => addGuest(l),
-      onError: (msg) => { if (G && G.role === "host") leave(msg); },
-    });
+    G.peer = await C.hostRoom(code, { max: 5, onGuest: (l) => addGuest(l) });
     $("lobby-status").textContent = "Esperando jugadores…";
   } catch (e) { leave(e.message); }
 }
 
+// Entra alguien: hasta que mande su perfil no se sabe si es nuevo o vuelve
 function addGuest(link) {
-  const seat = { kind: "remote", name: "Jugador", avatar: null, level: 1, link };
-  G.seats.push(seat);
-  link.onClose = () => dropSeat(seat);
-  link.onMessage = (msg) => hostOnMessage(seat, msg);
+  if (!G) return link.close();
+  const seat = { kind: "pending", name: "Jugador", avatar: null, level: 1, link };
+  bindSeat(seat, link);
   link.send({ t: "r-hello", code: G.code });
-  lobbyView();
 }
 
-function dropSeat(seat) {
-  if (!G) return;
-  C.chat.sys(`${seat.name} se fue.`);
-  if (!G.started) { G.seats = G.seats.filter((s) => s !== seat); lobbyView(); broadcastLobby(); return; }
-  seat.kind = "gone";
-  const i = G.seats.indexOf(seat);
-  if (G.state && G.state.players[i]) { G.state.players[i].alive = false; }
+function bindSeat(seat, link) {
+  link.onClose = () => dropSeat(seat, link);
+  link.onMessage = (msg) => hostOnMessage(seat, msg);
+}
+
+function dropSeat(seat, link) {
+  if (!G || seat.link !== link || seat.kind === "pending") return;
+  seat.link = null;
+  if (!G.started) {
+    C.chat.sys(`${seat.name} se fue.`);
+    G.seats = G.seats.filter((s) => s !== seat);
+    lobbyView();
+    broadcastLobby();
+    return;
+  }
+  // en partida: se le guarda el lugar por si vuelve
+  seat.kind = "away";
+  C.chat.sys(`${seat.name} se desconectó. Puede volver.`);
   maybeReveal();
-  render();
+  renderPlayers();
+  saveRoyale();
+}
+
+// Le manda todo a alguien que entra o vuelve a una partida en curso
+function sendState(seat) {
+  const i = G.seats.indexOf(seat);
+  seat.link.send({ t: "r-start", seats: publicSeats(), you: i, opts: G.opts, state: G.state, round: G.round });
+  if (G.phase === "aim") seat.link.send({ t: "r-round", n: G.round, state: G.state, ago: (Date.now() - G.started_at) / 1000 });
 }
 
 function hostOnMessage(seat, msg) {
   if (!msg || typeof msg !== "object" || !G) return;
+  if (msg.t === "r-profile" && seat.kind === "pending") {
+    const token = String(msg.token || "").slice(0, 64);
+    const prev = token && G.seats.find((s) => s.token === token);
+    if (prev) {
+      // vuelve alguien que se había desconectado
+      prev.link = seat.link;
+      prev.kind = "remote";
+      bindSeat(prev, prev.link);
+      C.chat.sys(`${prev.name} volvió.`);
+      if (G.started) sendState(prev);
+      else { lobbyView(); broadcastLobby(); }
+      renderPlayers();
+      return;
+    }
+    if (G.started) { seat.link.send({ t: "full" }); setTimeout(() => seat.link && seat.link.close(), 300); return; }
+    seat.kind = "remote";
+    seat.token = token;
+    G.seats.push(seat);
+  }
   if (msg.t === "r-profile") {
     seat.name = String(msg.name || "").slice(0, 24).trim() || "Jugador";
     seat.avatar = safeAvatar(msg.avatar);
@@ -403,7 +449,7 @@ function hostOnMessage(seat, msg) {
   }
 }
 
-const broadcast = (msg, except) => { for (const s of G.seats) if (s.kind === "remote" && s !== except) s.link.send(msg); };
+const broadcast = (msg, except) => { for (const s of G.seats) if (s.kind === "remote" && s !== except && s.link) s.link.send(msg); };
 const publicSeats = () => G.seats.map((s) => ({ name: s.name, avatar: s.avatar, level: s.level, bot: s.kind === "bot" }));
 const broadcastLobby = () => broadcast({ t: "r-lobby", seats: publicSeats() });
 
@@ -442,11 +488,38 @@ export function joinRoyale(net, hello) {
   G.net = net;
   G.code = hello.code;
   C.chat.on((text) => { C.chat.add("me", me.name, text); net.link.send({ t: "r-chat", text }); });
-  net.link.onClose = () => leave("El anfitrión cerró la sala.");
+  net.link.onClose = guestReconnect;
   net.link.onMessage = guestOnMessage;
-  net.link.send({ t: "r-profile", ...me });
+  net.link.send({ t: "r-profile", ...me, token: C.token() });
   C.lobby({ title: `Battle royale · sala ${hello.code}`, text: "Estás adentro. Esperando que el anfitrión arranque." });
   $("lobby-start").hidden = true;
+}
+
+// Se cortó: reintenta entrar a la misma sala durante un minuto
+async function guestReconnect() {
+  if (!G || G.role !== "guest" || G.reconnecting) return;
+  G.reconnecting = true;
+  const old = G.net && G.net.peer;
+  if (G.net) G.net.link = null;
+  setTimeout(() => old && old.destroy(), 100);
+  const until = Date.now() + 60000;
+  while (G && Date.now() < until) {
+    C.banner("Se cortó la conexión. Reconectando…");
+    try {
+      const res = await C.joinRoom(G.code, { timeout: 8000 });
+      if (!G) { res.peer.destroy(); return; }
+      G.net = res;
+      G.reconnecting = false;
+      res.link.onClose = guestReconnect;
+      res.link.onMessage = guestOnMessage;
+      res.link.send({ t: "r-profile", ...C.me(), token: C.token() });
+      C.banner("");
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  if (G) leave("No se pudo volver a la sala.");
 }
 
 function guestOnMessage(msg) {
@@ -471,10 +544,14 @@ function guestOnMessage(msg) {
       G.mySeat = msg.you;
       G.opts = msg.opts || {};
       G.state = sanitizeState(msg.state);
-      G.round = 0;
+      G.round = Number(msg.round) || 0;
       showGame();
       break;
-    case "r-round": beginRound(msg.n); break;
+    case "r-round":
+      if (msg.state) G.state = sanitizeState(msg.state);
+      beginRound(Number(msg.n), Number(msg.ago) || 0);
+      renderPlayers();
+      break;
     case "r-reveal": if (msg.n === G.round) reveal(msg.aims || {}, msg.result); break;
     case "r-chat": {
       const text = String(msg.text || "").slice(0, 200).trim();
@@ -482,13 +559,14 @@ function guestOnMessage(msg) {
       break;
     }
     case "full": leave("Esa partida ya empezó o está llena."); break;
+    case "bye": leave("El anfitrión cerró la sala."); break;
   }
 }
 
 function sanitizeState(s) {
   const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   return {
-    players: (s.players || []).slice(0, 8).map((p) => ({ x: n(p.x), y: n(p.y), alive: !!p.alive, lives: n(p.lives), maxLives: n(p.maxLives) })),
+    players: (s.players || []).slice(0, 8).map((p) => ({ x: n(p.x), y: n(p.y), alive: !!p.alive, hidden: !!p.hidden, lives: n(p.lives), maxLives: n(p.maxLives) })),
     obstacles: (s.obstacles || []).slice(0, 30).map((o) => ({ x: n(o.x), y: n(o.y), r: Math.min(6, n(o.r)) })),
   };
 }
@@ -526,16 +604,24 @@ function showGame() {
 function nextRound() {
   if (!G) return;
   const n = G.round + 1;
-  if (G.role === "host") broadcast({ t: "r-round", n });
+  // todos cambian de lugar y aparecen obstáculos nuevos
+  const field = makeField(G.seats.length);
+  G.state.players.forEach((p, i) => {
+    p.x = field.players[i].x;
+    p.y = field.players[i].y;
+    p.hidden = !p.alive;
+  });
+  G.state.obstacles = field.obstacles;
+  if (G.role === "host") broadcast({ t: "r-round", n, state: G.state, ago: 0 });
   beginRound(n);
 }
 
-function beginRound(n) {
+function beginRound(n, ago = 0) {
   G.round = n;
   G.phase = "aim";
   G.aims = {};
   G.trails = null;
-  G.started_at = performance.now();
+  G.started_at = Date.now() - ago * 1000;
   const me = G.state.players[G.mySeat];
   const alive = me && me.alive;
   $("r-eq").value = "";
@@ -557,6 +643,7 @@ function beginRound(n) {
   status();
   render();
   if (alive) $("r-eq").focus();
+  saveRoyale();
 }
 
 function planBots() {
@@ -572,7 +659,7 @@ function planBots() {
 function tickRound() {
   if (!G || G.phase !== "aim") return;
   const time = G.opts.time || 45;
-  const t = (performance.now() - G.started_at) / 1000;
+  const t = (Date.now() - G.started_at) / 1000;
   const left = Math.max(0, time - t);
   $("r-timer").textContent = `0:${String(Math.ceil(left)).padStart(2, "0")}`;
   $("r-timer").classList.toggle("low", left <= 10);
@@ -618,14 +705,15 @@ function shoot(timeUp = false) {
   $("r-eq").disabled = true;
   $("r-fire").disabled = true;
   $("r-err").textContent = "Listo. Esperando a los demás…";
-  if (G.role === "guest") G.net.link.send({ t: "r-aim", n: G.round, ...aim });
+  if (G.role === "guest" && G.net && G.net.link) G.net.link.send({ t: "r-aim", n: G.round, ...aim });
   status();
   if (G.role !== "guest") maybeReveal();
 }
 
 function maybeReveal(force = false) {
   if (!G || G.phase !== "aim" || G.role === "guest") return;
-  const pending = G.state.players.some((p, i) => p.alive && G.seats[i].kind !== "gone" && !G.aims[i]);
+  // los desconectados no traban la ronda
+  const pending = G.state.players.some((p, i) => p.alive && G.seats[i].kind !== "away" && !G.aims[i]);
   if (pending && !force) return;
   // los que no tiraron, no tiran
   const aims = {};
@@ -706,12 +794,14 @@ function applyResult(result) {
   renderPlayers(G.lastAims);
 
   const alive = G.state.players.map((p, i) => (p.alive ? i : -1)).filter((i) => i >= 0);
+  saveRoyale();
   if (alive.length <= 1) return setTimeout(() => finish(alive), 1400);
   if (G.role !== "guest") setTimeout(() => nextRound(), 3200);
 }
 
 function finish(alive) {
   G.phase = "end";
+  sessionStorage.removeItem(RSESSION);
   const winner = alive.length === 1 ? alive[0] : null;
   const won = winner === G.mySeat;
   // puesto: cuántos quedaron después que vos
@@ -731,6 +821,8 @@ function finish(alive) {
 }
 
 function leave(msg = "") {
+  sessionStorage.removeItem(RSESSION);
+  C.banner("");
   if (G) {
     clearInterval(G.timer);
     if (G.role === "host") { broadcast({ t: "bye" }); const p = G.peer; setTimeout(() => p && p.destroy(), 200); }
@@ -743,6 +835,40 @@ function leave(msg = "") {
   C.leave(msg);
 }
 export const leaveRoyale = leave;
+
+const RSESSION = "duelo-royale";
+
+function saveRoyale() {
+  if (!G || G.role === "guest" || !G.state || G.phase === "end") return;
+  const snap = {
+    role: G.role, code: G.code, opts: G.opts, round: G.round, order: G.order, kills: G.kills, mySeat: G.mySeat,
+    state: G.state,
+    seats: G.seats.map((s) => ({ kind: s.kind === "remote" ? "away" : s.kind, name: s.name, avatar: s.avatar, level: s.level, token: s.token })),
+  };
+  try { sessionStorage.setItem(RSESSION, JSON.stringify(snap)); } catch {}
+}
+
+// Si recargaste en medio de un battle royale (solo o como anfitrión), sigue
+export function restoreRoyale() {
+  let s;
+  try { s = JSON.parse(sessionStorage.getItem(RSESSION)); } catch { return false; }
+  if (!s || !s.state || !["solo", "host"].includes(s.role)) return false;
+  const me = C.me();
+  G = baseGame(s.role, s.opts);
+  Object.assign(G, { code: s.code, round: s.round, order: s.order || [], kills: s.kills || 0, mySeat: s.mySeat, state: s.state, started: true });
+  G.seats = s.seats.map((x) => (x.kind === "me" ? { ...x, ...me, kind: "me" } : x));
+  if (s.role === "solo") C.chat.on((text) => C.chat.add("me", me.name, text));
+  else {
+    C.chat.on((text) => { C.chat.add("me", me.name, text); broadcast({ t: "r-chat", from: me.name, text }); });
+    C.hostRoom(s.code, { max: 5, retries: 12, onGuest: (l) => addGuest(l) })
+      .then((peer) => { if (G) G.peer = peer; else peer.destroy(); })
+      .catch((e) => leave(e.message));
+    C.chat.sys("Volviste. Los demás se reconectan solos.");
+  }
+  showGame();
+  setTimeout(() => nextRound(), 800);
+  return true;
+}
 export const royaleActive = () => !!G;
 
 // ----- vista -----
