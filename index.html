@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Duelo de gráficos</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Duelo de gráficos</span>
+    <button id="quit" class="link" hidden>Abandonar</button>
+  </header>
+
+  <!-- Configuración -->
+  <main id="setup" class="screen">
+    <h1>Mirá la curva, escribí la ecuación.</h1>
+    <p class="lead">Cada ronda aparece un gráfico. Gana el que escriba la función más parecida; la diferencia de precisión se descuenta de la vida del otro. El daño sube con las rondas.</p>
+
+    <section>
+      <h2>Funciones</h2>
+      <div id="families" class="families"></div>
+      <p class="hint"><button class="link" id="all">Todas</button> · <button class="link" id="none">Ninguna</button></p>
+    </section>
+
+    <section>
+      <h2>Rival</h2>
+      <div id="levels" class="options"></div>
+    </section>
+
+    <section>
+      <h2>Tiempo por ronda</h2>
+      <div id="times" class="options"></div>
+    </section>
+
+    <button id="start" class="primary">Empezar duelo</button>
+    <p id="setup-error" class="error"></p>
+  </main>
+
+  <!-- Partida -->
+  <main id="match" class="screen" hidden>
+    <div class="scoreboard">
+      <div class="side">
+        <div class="who"><span class="swatch you"></span>Vos</div>
+        <div class="hp"><div id="hp-you" class="hp-fill"></div></div>
+        <div id="hp-you-n" class="hp-n">100</div>
+      </div>
+      <div class="center">
+        <div id="round-label">Ronda 1</div>
+        <div id="timer" class="timer">1:00</div>
+      </div>
+      <div class="side right">
+        <div class="who"><span id="bot-name">Bot</span><span class="swatch bot"></span></div>
+        <div class="hp"><div id="hp-bot" class="hp-fill"></div></div>
+        <div id="hp-bot-n" class="hp-n">100</div>
+      </div>
+    </div>
+
+    <div class="board">
+      <canvas id="plot"></canvas>
+
+      <div class="panel">
+        <div id="family-label" class="family-label"></div>
+
+        <div id="play">
+          <label class="eq">
+            <span>y =</span>
+            <input id="eq" type="text" autocomplete="off" spellcheck="false" placeholder="escribí la función">
+          </label>
+          <div class="keys">
+            <button data-k="√(">√</button>
+            <button data-k="|">| |</button>
+            <button data-k="^">xʸ</button>
+            <button data-k="/">a/b</button>
+            <button data-k="ln(">ln</button>
+            <button data-k="sin(">sin</button>
+            <button data-k="cos(">cos</button>
+            <button data-k="π">π</button>
+          </div>
+          <p id="eq-error" class="error"></p>
+          <button id="submit" class="primary">Enviar</button>
+          <p class="hint">Enter también envía. Tenés un solo intento por ronda.</p>
+        </div>
+
+        <div id="result" hidden>
+          <table class="res">
+            <tr><th>Respuesta</th><td id="r-answer" class="mono"></td></tr>
+            <tr><th><span class="swatch you"></span>Vos</th><td><span id="r-you" class="mono"></span> <span id="r-you-acc" class="acc"></span></td></tr>
+            <tr><th><span class="swatch bot"></span><span id="r-bot-name">Bot</span></th><td><span id="r-bot" class="mono"></span> <span id="r-bot-acc" class="acc"></span></td></tr>
+          </table>
+          <p id="r-damage" class="damage"></p>
+          <button id="next" class="primary">Siguiente ronda</button>
+        </div>
+
+        <p id="bot-status" class="bot-status"></p>
+      </div>
+    </div>
+  </main>
+
+  <!-- Final -->
+  <main id="end" class="screen" hidden>
+    <h1 id="end-title"></h1>
+    <p id="end-sub" class="lead"></p>
+    <table class="history">
+      <thead><tr><th>#</th><th>Función</th><th>Vos</th><th>Bot</th><th>Daño</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+    <div class="row">
+      <button id="again" class="primary">Revancha</button>
+      <button id="config">Cambiar configuración</button>
+    </div>
+  </main>
+
+  <script type="module" src="js/game.js"></script>
+</body>
+</html>
