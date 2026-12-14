@@ -15,7 +15,8 @@ const LEVELS = [
 const TIMES = [45, 60, 90, 120];
 const LIVES = [3, 4, 5];
 const COLORS = { target: "#161616", given: "#a3a3a3", you: "#1d5bd6", opp: "#d2502a" };
-const GRACE = 4; // segundos que el anfitrión espera la respuesta del rival después del tiempo
+const GRACE = 4;
+const INTRO = { calc: 3000, plain: 1400 }; // ms del cartel antes de cada ronda // segundos que el anfitrión espera la respuesta del rival después del tiempo
 
 // Cuántos puntos de ventaja hacen falta para sacarle una vida al otro.
 // Empieza generoso y se achica para que la partida termine.
@@ -101,6 +102,7 @@ function leaveRoom(message = "") {
     setTimeout(() => peer && peer.destroy(), 200);
   }
   clearInterval(tick);
+  clearTimeout(introTimer);
   history.replaceState(null, "", location.pathname);
   mode = "bot";
   renderSetup();
@@ -208,6 +210,7 @@ function wire(link) {
 const plot = makePlot($("plot"));
 let m = null; // estado de la partida
 let tick = null;
+let introTimer = null;
 
 function show(screen) {
   for (const id of ["setup", "lobby", "match", "end"]) $(id).hidden = id !== screen;
@@ -266,10 +269,12 @@ function beginRound(family, params, n) {
   m.lastFamily = family.id;
   m.ready = { you: false, opp: false };
 
+  // el reloj arranca cuando se va el cartel de presentación
+  const introMs = family.calc ? INTRO.calc : INTRO.plain;
   m.r = {
     family, params, target: family.f(params),
     given: family.given ? family.given(params) : null,
-    you: null, opp: null, started: performance.now(), over: false,
+    you: null, opp: null, started: performance.now() + introMs, over: false,
     margin: margin(n),
   };
 
@@ -285,17 +290,42 @@ function beginRound(family, params, n) {
   }
 
   $("round-label").textContent = `Ronda ${n} · pierde vida con ${m.r.margin}+ de diferencia`;
-  $("family-label").textContent = family.calc ? `${family.name}. ${family.prompt}` : family.name;
+  $("family-label").textContent = family.calc ? family.title : family.name;
+  $("family-label").classList.toggle("calc", !!family.calc);
+  const givenHTML = family.given ? `<span class="lab">f(x) =</span> ${math(family.givenText(params))}` : "";
   if (family.given) {
-    $("given").innerHTML = `<span class="lab">f(x) =</span> ${math(family.givenText(params))}`;
+    $("given").innerHTML = `
+      <p class="task">${family.prompt}</p>
+      <div>${givenHTML}</div>
+      <div class="legend">
+        <span><i class="lg-given"></i>f(x), el dato</span>
+        <span><i class="lg-you"></i>tu ${family.prefix.replace(" =", "")}</span>
+      </div>`;
     $("given").hidden = false;
   } else {
     $("given").hidden = true;
   }
+
+  // cartel de presentación
+  clearTimeout(introTimer);
+  $("intro-round").textContent = `Ronda ${n}`;
+  $("intro-title").textContent = family.calc ? family.title : family.name;
+  $("intro-text").textContent = family.calc ? family.prompt : "Escribí la ecuación de la curva.";
+  $("intro-given").innerHTML = givenHTML;
+  $("intro").classList.remove("out");
+  $("intro").hidden = false;
+  introTimer = setTimeout(() => {
+    $("intro").classList.add("out");
+    introTimer = setTimeout(() => ($("intro").hidden = true), 250);
+    if (m.r.over || m.r.you) return;
+    $("eq").disabled = false;
+    $("submit").disabled = false;
+    $("eq").focus();
+  }, introMs);
   $("eq-prefix").textContent = family.prefix || "y =";
   $("eq").value = "";
-  $("eq").disabled = false;
-  $("submit").disabled = false;
+  $("eq").disabled = true;
+  $("submit").disabled = true;
   $("eq-error").textContent = "";
   $("preview").innerHTML = "";
   $("play").hidden = false;
@@ -303,7 +333,6 @@ function beginRound(family, params, n) {
   $("opp-status").textContent = mode === "bot" ? "El bot está pensando…" : "Tu rival está escribiendo…";
   show("match");
   draw();
-  $("eq").focus();
 
   clearInterval(tick);
   tick = setInterval(onTick, 100);
@@ -316,7 +345,7 @@ function onTick() {
   const r = m.r;
   if (r.over) return;
   const t = elapsed();
-  const left = Math.max(0, m.cfg.time - t);
+  const left = Math.max(0, Math.min(m.cfg.time, m.cfg.time - t));
   const s = Math.ceil(left);
   $("timer").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   $("timer").classList.toggle("low", left <= 10);
@@ -345,7 +374,7 @@ function draw() {
   const r = m.r;
   plot.grid();
   if (r.family.mirror) plot.curve((x) => x, "#cfcfcf", 1.5, [4, 4]);
-  if (r.given) plot.curve(r.given, COLORS.given, 2.5);
+  if (r.given) plot.curve(r.given, COLORS.given, 2.5, [8, 6]);
   if (r.over || !r.given) plot.curve(r.target, COLORS.target, 3);
   if (r.over) {
     plot.curve(r.opp && r.opp.shown, COLORS.opp, 2, [7, 5]);
@@ -414,6 +443,11 @@ function submit(timeUp = false) {
   if (r.you || r.over) return;
   const g = currentGuess();
   if (!g.f && !timeUp) { $("eq-error").textContent = g.err || "Escribí una función."; return; }
+  // escribir la misma f(x) que te dan es un error de lectura, no una respuesta
+  if (g.f && !timeUp && r.given && accuracy(r.given, g.f) >= 97 && accuracy(r.target, r.given) < 90) {
+    $("eq-error").textContent = `Esa es la f(x) que te dan. Te piden ${r.family.what}.`;
+    return;
+  }
   const text = g.f ? $("eq").value.trim() : "";
   r.you = { f: g.f, text };
   $("eq").disabled = true;

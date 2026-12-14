@@ -157,7 +157,9 @@ function derivadas() {
   };
   return calc("derivadas", "Derivadas", "x³ → 3x²", T, {
     prefix: "f′(x) =",
-    prompt: "Escribí la derivada.",
+    title: "Derivada",
+    prompt: "Te dan f(x). Escribí su derivada f′(x).",
+    what: "la derivada",
   });
 }
 
@@ -199,7 +201,9 @@ function inversas() {
   };
   return calc("inversas", "Inversas", "eˣ → ln x", T, {
     prefix: "f⁻¹(x) =",
-    prompt: "Escribí la inversa.",
+    title: "Inversa",
+    prompt: "Te dan f(x). Escribí su inversa f⁻¹(x).",
+    what: "la inversa",
     mirror: true,
   });
 }
@@ -245,7 +249,9 @@ function integrales() {
   };
   return calc("integrales", "Integrales", "2x → x²", T, {
     prefix: "F(x) =",
-    prompt: "Escribí una primitiva. La constante no importa.",
+    title: "Integral",
+    prompt: "Te dan f(x). Escribí una primitiva F(x). La constante no importa.",
+    what: "una primitiva",
     shiftFree: true,
   });
 }
