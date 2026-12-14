@@ -274,11 +274,36 @@ function calc(id, name, example, T, extra) {
   };
 }
 
+// Dos funciones en el mismo gráfico: se escriben las dos (en cualquier orden).
+// El texto junta las dos respuestas con " ; ".
+{
+  const parts = FAMILIES.filter((f) => !f.calc && f.id !== "trig");
+  const fam = (id) => parts.find((f) => f.id === id);
+  FAMILIES.push({
+    id: "doble",
+    name: "Dos funciones",
+    example: "x² ; 2x + 1",
+    double: true,
+    gen: () => {
+      const A = pick(parts);
+      const B = pick(parts.filter((f) => f.id !== A.id));
+      return { fa: A.id, pa: A.gen(), fb: B.id, pb: B.gen() };
+    },
+    f: ({ fa, pa, fb, pb }) => [fam(fa).f(pa), fam(fb).f(pb)],
+    text: ({ fa, pa, fb, pb }) => `${fam(fa).text(pa)} ; ${fam(fb).text(pb)}`,
+    // el bot se equivoca en una de las dos
+    perturb: (p, mag, n) => Math.random() < 0.5
+      ? { ...p, pa: perturb(fam(p.fa), p.pa, mag, n) }
+      : { ...p, pb: perturb(fam(p.fb), p.pb, mag, n) },
+  });
+}
+
 export const byId = Object.fromEntries(FAMILIES.map((f) => [f.id, f]));
 
 // Una versión "equivocada" de los parámetros, como la escribiría alguien
 // que casi la tiene. mag controla qué tan lejos se va.
 export function perturb(family, params, mag, nChanges) {
+  if (family.perturb) return family.perturb(params, mag, nChanges);
   const keys = Object.keys(params).filter(
     (k) => typeof params[k] === "number" && !(family.fixed || []).includes(k)
   );

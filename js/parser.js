@@ -16,6 +16,9 @@ const WORDS = Object.keys(FUNCS).concat(Object.keys(CONSTS), ["x"]).sort((a, b) 
 function tokenize(src) {
   const s = src
     .toLowerCase()
+    // teclados en español: el ^ es tecla muerta y se pega a la vocal (^e = ê)
+    .replace(/[âêîôû]/g, (c) => "^" + "aeiou"["âêîôû".indexOf(c)])
+    .replace(/\*\*/g, "^")
     .replace(/\s+/g, "")
     .replace(/√/g, "sqrt")
     .replace(/∛/g, "cbrt")

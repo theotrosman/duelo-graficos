@@ -3,6 +3,10 @@ import { FAMILIES, byId, perturb } from "./families.js";
 import { makePlot, accuracy, verticalOffset, VIEW } from "./plot.js";
 import { rootsOf, pretty } from "./roots.js";
 import { hostRoom, joinRoom, newCode, cleanCode } from "./net.js";
+import {
+  profile, save, displayName, levelOf, onChange, ACHIEVEMENTS, unlockedNow, check,
+  recordRound, recordMatch, recordPractice, readAvatar, safeAvatar, avatarEl, toast,
+} from "./profile.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,16 +19,24 @@ const LEVELS = [
 const TIMES = [45, 60, 90, 120];
 const LIVES = [3, 4, 5];
 const COLORS = { target: "#161616", given: "#a3a3a3", you: "#1d5bd6", opp: "#d2502a" };
-const GRACE = 4;
-const INTRO = { calc: 3000, plain: 1400 }; // ms del cartel antes de cada ronda // segundos que el anfitrión espera la respuesta del rival después del tiempo
+const GRACE = 4; // segundos que el anfitrión espera la respuesta del rival después del tiempo
+const INTRO = { calc: 3000, plain: 1400 }; // ms del cartel antes de cada ronda
+const SOLVED = 98; // en práctica, desde qué precisión cuenta como resuelto
 
 // Cuántos puntos de ventaja hacen falta para sacarle una vida al otro.
 // Empieza generoso y se achica para que la partida termine.
 const margin = (round) => Math.max(6, 25 - 2 * (round - 1));
 
-const math = (text) => { try { return toHTML(text); } catch { return `<span class="mono">${text}</span>`; } };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const tryParse = (text) => { try { return text ? parse(text) : null; } catch { return null; } };
+// "a ; b" -> dos funciones (rondas de dos funciones)
+const fnsOf = (text) => (text ? text.split(";").map((t) => tryParse(t.trim())).filter(Boolean) : []);
+const math = (text) => text.split(";").map((t) => {
+  try { return toHTML(t.trim()); } catch { return `<span class="mono">${esc(t.trim())}</span>`; }
+}).join(`<span class="sep">y</span>`);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const fmtSecs = (s) => (s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 // ---------- configuración ----------
 
@@ -47,15 +59,17 @@ function renderSetup() {
     <label><input type="radio" name="lives" value="${n}" ${config.lives === n ? "checked" : ""}>${n} vidas</label>`).join("");
   $("times").innerHTML = TIMES.map((t) => `
     <label><input type="radio" name="time" value="${t}" ${config.time === t ? "checked" : ""}>${t} s</label>`).join("");
-  document.querySelector(`input[name=mode][value=${config.mode}]`).checked = true;
+  const modeInput = document.querySelector(`input[name=mode][value=${config.mode}]`) || document.querySelector("input[name=mode]");
+  modeInput.checked = true;
   setupMode();
 }
 
 function setupMode() {
-  const online = document.querySelector("input[name=mode]:checked").value === "online";
-  $("levels-section").hidden = online;
-  $("join-form").hidden = !online;
-  $("start").textContent = online ? "Crear sala" : "Empezar duelo";
+  const mode = document.querySelector("input[name=mode]:checked").value;
+  $("levels-section").hidden = mode !== "bot";
+  $("rules-section").hidden = mode === "practice";
+  $("join-form").hidden = mode !== "online";
+  $("start").textContent = { bot: "Empezar duelo", online: "Crear sala", practice: "Empezar práctica" }[mode];
 }
 document.querySelectorAll("input[name=mode]").forEach((i) => i.addEventListener("change", setupMode));
 
@@ -76,23 +90,94 @@ $("start").onclick = () => {
   readSetup();
   if (!config.families.length) { $("setup-error").textContent = "Elegí al menos un tipo de función."; return; }
   $("setup-error").textContent = "";
-  if (config.mode === "online") createRoom();
-  else { mode = "bot"; startMatch(matchConfig()); }
+  clearChat();
+  if (config.mode === "online") return createRoom();
+  mode = config.mode;
+  startMatch(matchConfig());
+  if (mode === "bot") botSay(pick(["Suerte.", "Dale, arrancamos.", "Vamos."]), 900);
 };
 
 $("join-form").onsubmit = (e) => {
   e.preventDefault();
   const code = cleanCode($("join-code").value);
-  if (code) enterRoom(code);
+  if (code) { clearChat(); enterRoom(code); }
 };
 
-// Lo que se comparte con el rival: no incluye el modo ni el nivel del bot
+// Lo que se comparte con el rival
 const matchConfig = () => ({ families: config.families, time: config.time, lives: config.lives, level: config.level });
+
+// ---------- perfil ----------
+
+function renderMe() {
+  const L = levelOf(profile.xp);
+  $("me-avatar").replaceChildren(avatarEl(profile.avatar, displayName(), 28));
+  $("me-name").textContent = displayName();
+  $("me-level").textContent = `Nv ${L.level}`;
+}
+onChange(renderMe);
+
+function renderProfile() {
+  const L = levelOf(profile.xp);
+  const s = profile.stats;
+  $("prof-avatar").replaceChildren(avatarEl(profile.avatar, displayName(), 96));
+  $("prof-remove").hidden = !profile.avatar;
+  $("prof-name").value = profile.name;
+  $("prof-level").textContent = `Nivel ${L.level}`;
+  $("prof-xp").textContent = `${L.into} / ${L.need} para el nivel ${L.level + 1}`;
+  $("prof-xpbar").style.width = (100 * L.into / L.need) + "%";
+
+  const stat = (n, label) => `<div><b>${n}</b><span>${label}</span></div>`;
+  $("prof-stats").innerHTML = [
+    stat(s.matches, "partidas"),
+    stat(s.wins, "victorias"),
+    stat(s.matches ? Math.round(100 * s.wins / s.matches) + "%" : "—", "de victorias"),
+    stat(s.bestStreak, "mejor racha"),
+    stat(s.perfects, "rondas perfectas"),
+    stat(s.rounds ? (s.accSum / s.rounds).toFixed(1) + "%" : "—", "precisión promedio"),
+  ].join("");
+  const b = s.botWins;
+  $("prof-bots").textContent = `Victorias contra bots: fácil ${b.facil} · medio ${b.medio} · difícil ${b.dificil} · imposible ${b.imposible}. Online: ${s.onlineWins} de ${s.online}.`;
+
+  $("prof-practice").innerHTML = FAMILIES.map((f) => {
+    const p = profile.practice[f.id];
+    return `<tr><td>${f.name}</td><td>${p ? p.solved : 0}</td><td>${p && p.best !== null ? fmtSecs(p.best) : "—"}</td><td>${p && p.solved ? fmtSecs(p.total / p.solved) : "—"}</td></tr>`;
+  }).join("");
+
+  const got = ACHIEVEMENTS.filter((a) => profile.achievements[a.id]).length;
+  $("prof-ach-title").textContent = `Logros · ${got} de ${ACHIEVEMENTS.length}`;
+  $("prof-ach").innerHTML = ACHIEVEMENTS.map((a) => `
+    <div class="ach ${profile.achievements[a.id] ? "on" : ""}">
+      <span class="mark"></span><div><b>${a.name}</b><span>${a.desc}</span></div>
+    </div>`).join("");
+}
+
+$("me").onclick = () => { renderProfile(); show("profile"); };
+$("prof-back").onclick = () => { renderSetup(); show("setup"); };
+$("prof-name").addEventListener("input", (e) => {
+  profile.name = e.target.value.slice(0, 24);
+  save();
+  renderMe();
+});
+$("prof-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    profile.avatar = await readAvatar(file);
+    save();
+    check();
+    renderMe();
+    renderProfile();
+  } catch (err) { toast(err.message); }
+  e.target.value = "";
+});
+$("prof-remove").onclick = () => { profile.avatar = null; save(); renderMe(); renderProfile(); };
 
 // ---------- online ----------
 
-let mode = "bot"; // "bot" | "host" | "guest"
-let net = null;   // { peer, link }
+let mode = "bot"; // "bot" | "host" | "guest" | "practice"
+let net = null;   // { peer, link, opp: perfil del rival }
+
+const online = () => mode === "host" || mode === "guest";
 
 function leaveRoom(message = "") {
   if (net) {
@@ -105,6 +190,7 @@ function leaveRoom(message = "") {
   clearTimeout(introTimer);
   history.replaceState(null, "", location.pathname);
   mode = "bot";
+  m = null;
   renderSetup();
   show("setup");
   $("setup-error").textContent = message;
@@ -133,7 +219,7 @@ async function createRoom() {
       },
       onError: (msg) => { if (mode === "host") leaveRoom(msg); },
     });
-    net = { peer, link: null };
+    net = { peer, link: null, opp: null };
     $("lobby-status").textContent = "Esperando que entre tu rival…";
   } catch (e) {
     leaveRoom(e.message);
@@ -143,11 +229,11 @@ async function createRoom() {
 async function enterRoom(code) {
   mode = "guest";
   lobby({ title: `Sala ${code}`, text: "Conectando con tu rival…" });
-  net = { peer: null, link: null };
+  net = { peer: null, link: null, opp: null };
   try {
     const res = await joinRoom(code, { onError: (msg) => { if (mode === "guest") leaveRoom(msg); } });
     if (!net) { res.peer.destroy(); return; } // canceló mientras conectaba
-    net = res;
+    net = { ...res, opp: null };
     wire(res.link);
     $("lobby-text").textContent = "Conectado. Esperando que arranque la partida…";
   } catch (e) {
@@ -165,18 +251,20 @@ $("lobby-cancel").onclick = () => leaveRoom();
 function wire(link) {
   link.onClose = () => { if (net) leaveRoom("Tu rival se fue de la sala."); };
   link.onMessage = (msg) => {
+    if (!msg || typeof msg !== "object") return;
     const r = m && m.r;
     switch (msg.t) {
       // anfitrión -> invitado
       case "start": startMatch(msg.cfg); break;
-      case "round": beginRound(byId[msg.family], msg.params, msg.n); break;
+      case "round": if (byId[msg.family]) beginRound(byId[msg.family], msg.params, msg.n); break;
       case "oppdone":
-        if (r && !r.over) $("opp-status").textContent = "Tu rival ya respondió.";
+        if (r && !r.over) $("opp-status").textContent = `${oppName()} ya respondió.`;
         break;
       case "result":
         if (r && msg.n === m.round) {
-          r.opp = { text: msg.text, f: tryParse(msg.text) };
-          if (!r.you) r.you = { text: $("eq").value.trim(), f: null };
+          const text = String(msg.text || "").slice(0, 300);
+          r.opp = { text, fns: fnsOf(text) };
+          if (!r.you) r.you = { text: "", fns: [], at: m.cfg.time };
           endRound(msg.lives);
         }
         break;
@@ -184,25 +272,43 @@ function wire(link) {
       // invitado -> anfitrión
       case "submit":
         if (r && msg.n === m.round && !r.over && !r.opp) {
-          r.opp = { text: msg.text, f: tryParse(msg.text) };
-          if (!r.you) $("opp-status").textContent = "Tu rival ya respondió.";
+          const text = String(msg.text || "").slice(0, 300);
+          r.opp = { text, fns: fnsOf(text) };
+          if (!r.you) $("opp-status").textContent = `${oppName()} ya respondió.`;
           maybeEnd();
         }
         break;
       // los dos
+      case "profile":
+        net.opp = {
+          name: String(msg.name || "").slice(0, 24).trim() || "Rival",
+          avatar: safeAvatar(msg.avatar),
+          level: Math.max(1, Math.min(999, Number(msg.level) || 1)),
+        };
+        sysMsg(`${net.opp.name} está en la sala.`);
+        if (m) setPlayers();
+        break;
+      case "chat": {
+        const text = String(msg.text || "").slice(0, 200).trim();
+        if (text) addMsg("them", oppName(), text);
+        break;
+      }
       case "ready":
+        if (!m) break;
         m.ready.opp = true;
-        if (!m.ready.you && !$("result").hidden) $("opp-status").textContent = "Tu rival ya está listo.";
+        if (!m.ready.you && !$("result").hidden) $("opp-status").textContent = `${oppName()} ya está listo.`;
         maybeNext();
         break;
       case "rematch":
+        if (!m) break;
         m.rematch.opp = true;
-        $("end-status").textContent = "Tu rival quiere la revancha.";
+        $("end-status").textContent = `${oppName()} quiere la revancha.`;
         maybeRematch();
         break;
       case "bye": leaveRoom("Tu rival se fue de la sala."); break;
     }
   };
+  link.send({ t: "profile", name: displayName(), avatar: profile.avatar, level: levelOf(profile.xp).level });
 }
 
 // ---------- partida ----------
@@ -213,21 +319,52 @@ let tick = null;
 let introTimer = null;
 
 function show(screen) {
-  for (const id of ["setup", "lobby", "match", "end"]) $(id).hidden = id !== screen;
+  for (const id of ["setup", "lobby", "match", "end", "profile"]) $(id).hidden = id !== screen;
   $("quit").hidden = screen !== "match";
+  $("me").hidden = screen === "match";
   if (screen === "match") plot.resize();
+  // el chat va donde se está jugando, y no en práctica
+  const chat = $("chat");
+  chat.hidden = !(m && mode !== "practice" && (screen === "match" || screen === "end"));
+  if (screen === "match") $("chat-slot-match").append(chat);
+  if (screen === "end") $("chat-slot-end").append(chat);
+}
+
+const oppName = () => (mode === "bot" ? "El bot" : (net && net.opp && net.opp.name) || "Tu rival");
+
+function setPlayers() {
+  const L = levelOf(profile.xp);
+  $("av-you").replaceChildren(avatarEl(profile.avatar, displayName(), 42));
+  $("name-you").textContent = displayName();
+  $("lvl-you").textContent = `Nv ${L.level}`;
+  let name, avatar = null, lvl;
+  if (mode === "bot") { name = `Bot ${m.level.name.toLowerCase()}`; lvl = m.level.name; }
+  else if (net && net.opp) { name = net.opp.name; avatar = net.opp.avatar; lvl = `Nv ${net.opp.level}`; }
+  else { name = "Rival"; lvl = ""; }
+  $("av-opp").replaceChildren(avatarEl(avatar, name === "Rival" ? "?" : name, 42));
+  $("opp-name").textContent = name;
+  $("lvl-opp").textContent = lvl;
+  $("lvl-opp").hidden = !lvl;
+  for (const id of ["r-opp-name", "h-opp"]) $(id).textContent = name;
 }
 
 function startMatch(cfg) {
   const level = LEVELS.find((l) => l.id === cfg.level) || LEVELS[1];
-  const oppName = mode === "bot" ? `Bot ${level.name.toLowerCase()}` : "Rival";
   m = {
-    cfg, level, oppName,
+    cfg, level,
     lives: { you: cfg.lives, opp: cfg.lives },
-    round: 0, history: [], lastFamily: null,
+    round: 0, history: [], lastFamily: null, xp: 0, solved: 0,
     ready: { you: false, opp: false }, rematch: { you: false, opp: false },
   };
-  for (const id of ["opp-name", "r-opp-name", "h-opp"]) $(id).textContent = oppName;
+  unlockedNow.length = 0;
+  const practice = mode === "practice";
+  $("side-opp").hidden = practice;
+  $("side-practice").hidden = !practice;
+  $("lives-you").hidden = practice;
+  $("r-opp-row").hidden = practice;
+  $("giveup").hidden = !practice;
+  $("practice-count").textContent = "0 resueltos";
+  setPlayers();
   $("end-status").textContent = "";
   updateLives();
   show("match");
@@ -245,17 +382,18 @@ function visibleEnough(f, min = 60) {
   }
   return inside > min;
 }
+const targetsOf = (family, params) => (family.double ? family.f(params) : [family.f(params)]);
 
-// Bot y anfitrión eligen la función de la ronda
+// Bot, práctica y anfitrión eligen la función de la ronda
 function nextRound() {
   let pool = m.cfg.families.map((id) => byId[id]);
   if (pool.length > 1) pool = pool.filter((f) => f.id !== m.lastFamily);
-  const family = pool[Math.floor(Math.random() * pool.length)];
+  const family = pick(pool);
 
   let params;
   for (let tries = 0; tries < 40; tries++) {
     params = family.gen();
-    const ok = visibleEnough(family.f(params), family.calc ? 40 : 60) &&
+    const ok = targetsOf(family, params).every((f) => visibleEnough(f, family.calc ? 40 : family.double ? 45 : 60)) &&
       (!family.given || visibleEnough(family.given(params), 40));
     if (ok) break;
   }
@@ -272,10 +410,10 @@ function beginRound(family, params, n) {
   // el reloj arranca cuando se va el cartel de presentación
   const introMs = family.calc ? INTRO.calc : INTRO.plain;
   m.r = {
-    family, params, target: family.f(params),
+    family, params, targets: targetsOf(family, params),
     given: family.given ? family.given(params) : null,
     you: null, opp: null, started: performance.now() + introMs, over: false,
-    margin: margin(n),
+    margin: margin(n), tries: 0,
   };
 
   if (mode === "bot") {
@@ -284,12 +422,14 @@ function beginRound(family, params, n) {
     const p = Math.random() < lv.perfect ? { ...params }
       : perturb(family, params, lv.mag, Math.random() < 0.5 ? lv.changes : Math.max(1, lv.changes - 1));
     m.r.botPlan = {
-      text: family.text(p), f: family.f(p),
+      text: family.text(p), fns: targetsOf(family, p),
       at: Math.min(m.cfg.time - 2, lv.time[0] + Math.random() * (lv.time[1] - lv.time[0])),
     };
   }
 
-  $("round-label").textContent = `Ronda ${n} · pierde vida con ${m.r.margin}+ de diferencia`;
+  $("round-label").textContent = mode === "practice"
+    ? `Gráfico ${n}`
+    : `Ronda ${n} · pierde vida con ${m.r.margin}+ de diferencia`;
   $("family-label").textContent = family.calc ? family.title : family.name;
   $("family-label").classList.toggle("calc", !!family.calc);
   const givenHTML = family.given ? `<span class="lab">f(x) =</span> ${math(family.givenText(params))}` : "";
@@ -308,29 +448,32 @@ function beginRound(family, params, n) {
 
   // cartel de presentación
   clearTimeout(introTimer);
-  $("intro-round").textContent = `Ronda ${n}`;
+  $("intro-round").textContent = mode === "practice" ? `Gráfico ${n}` : `Ronda ${n}`;
   $("intro-title").textContent = family.calc ? family.title : family.name;
-  $("intro-text").textContent = family.calc ? family.prompt : "Escribí la ecuación de la curva.";
+  $("intro-text").textContent = family.calc ? family.prompt
+    : family.double ? "Hay dos curvas: escribí las dos ecuaciones." : "Escribí la ecuación de la curva.";
   $("intro-given").innerHTML = givenHTML;
   $("intro").classList.remove("out");
   $("intro").hidden = false;
   introTimer = setTimeout(() => {
     $("intro").classList.add("out");
     introTimer = setTimeout(() => ($("intro").hidden = true), 250);
-    if (m.r.over || m.r.you) return;
-    $("eq").disabled = false;
-    $("submit").disabled = false;
+    if (!m || m.r.over || m.r.you) return;
+    setInputs(true);
     $("eq").focus();
   }, introMs);
-  $("eq-prefix").textContent = family.prefix || "y =";
-  $("eq").value = "";
-  $("eq").disabled = true;
-  $("submit").disabled = true;
+
+  $("eq-prefix").textContent = family.double ? "y₁ =" : family.prefix || "y =";
+  $("eq2-wrap").hidden = !family.double;
+  for (const id of ["eq", "eq2"]) $(id).value = "";
+  for (const id of ["preview", "preview2"]) $(id).innerHTML = "";
+  setInputs(false);
   $("eq-error").textContent = "";
-  $("preview").innerHTML = "";
+  $("eq-error").classList.remove("practice-ok");
   $("play").hidden = false;
   $("result").hidden = true;
-  $("opp-status").textContent = mode === "bot" ? "El bot está pensando…" : "Tu rival está escribiendo…";
+  $("opp-status").textContent = mode === "bot" ? "El bot está pensando…"
+    : mode === "practice" ? "" : `${oppName()} está escribiendo…`;
   show("match");
   draw();
 
@@ -339,12 +482,21 @@ function beginRound(family, params, n) {
   onTick();
 }
 
+function setInputs(on) {
+  for (const id of ["eq", "eq2", "submit", "giveup"]) $(id).disabled = !on;
+}
+
 function elapsed() { return (performance.now() - m.r.started) / 1000; }
 
 function onTick() {
   const r = m.r;
   if (r.over) return;
   const t = elapsed();
+  if (mode === "practice") {
+    $("timer").textContent = fmtSecs(Math.max(0, t));
+    $("timer").classList.remove("low");
+    return;
+  }
   const left = Math.max(0, Math.min(m.cfg.time, m.cfg.time - t));
   const s = Math.ceil(left);
   $("timer").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -358,64 +510,83 @@ function onTick() {
   if (left <= 0 && !r.you) submit(true);
   // el anfitrión no espera para siempre a un rival que no contesta
   if (mode === "host" && !r.opp && t >= m.cfg.time + GRACE) {
-    r.opp = { text: "", f: null };
+    r.opp = { text: "", fns: [] };
     maybeEnd();
   }
 }
 
+// Lo que hay escrito ahora. complete: se puede mandar.
 function currentGuess() {
-  const v = $("eq").value;
-  if (!v.trim()) return { f: null, err: "" };
-  try { return { f: parse(v), err: "" }; }
-  catch (e) { return { f: null, err: e.message }; }
+  const double = m.r.family.double;
+  const raw = double ? [$("eq").value, $("eq2").value] : [$("eq").value];
+  const parts = [];
+  let err = "";
+  for (const v of raw) {
+    if (!v.trim()) continue;
+    try { parts.push({ text: v.trim(), f: parse(v) }); }
+    catch (e) { err = err || e.message; }
+  }
+  return {
+    fns: parts.map((p) => p.f),
+    text: parts.map((p) => p.text).join(" ; "),
+    complete: parts.length === raw.length && !err,
+    err: err || (double && parts.length < 2 ? "Faltan las dos funciones." : ""),
+  };
 }
 
 function draw() {
+  if (!m || !m.r) return;
   const r = m.r;
   plot.grid();
   if (r.family.mirror) plot.curve((x) => x, "#cfcfcf", 1.5, [4, 4]);
   if (r.given) plot.curve(r.given, COLORS.given, 2.5, [8, 6]);
-  if (r.over || !r.given) plot.curve(r.target, COLORS.target, 3);
+  if (r.over || !r.given) for (const f of r.targets) plot.curve(f, COLORS.target, 3);
   if (r.over) {
-    plot.curve(r.opp && r.opp.shown, COLORS.opp, 2, [7, 5]);
-    plot.curve(r.you && r.you.shown, COLORS.you, 2);
+    for (const f of (r.opp && r.opp.shown) || []) plot.curve(f, COLORS.opp, 2, [7, 5]);
+    for (const f of (r.you && r.you.shown) || []) plot.curve(f, COLORS.you, 2);
   } else {
-    plot.curve(r.you ? r.you.f : currentGuess().f, COLORS.you, 2);
+    for (const f of r.you ? r.you.fns : currentGuess().fns) plot.curve(f, COLORS.you, 2);
   }
   drawRoots();
 }
 
-$("eq").addEventListener("input", () => {
-  if (!m || !m.r || m.r.you || m.r.over) return;
-  $("eq-error").textContent = "";
-  const v = $("eq").value;
-  if (!v.trim()) $("preview").innerHTML = "";
-  else {
-    try { $("preview").innerHTML = toHTML(v); $("preview").classList.remove("stale"); }
-    catch { $("preview").classList.add("stale"); } // deja la última que se pudo leer
-  }
-  draw();
-});
-
-$("eq").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") submit();
-  if (e.key === "Tab") {
-    // Tab salta al próximo hueco: del numerador al denominador, o afuera del paréntesis
-    const input = e.target, s = input.value, c = input.selectionEnd;
-    const j = s.indexOf(")", c);
-    if (j === -1) return;
-    e.preventDefault();
-    const pos = s.slice(j, j + 3) === ")/(" ? j + 3 : j + 1;
-    input.setSelectionRange(pos, pos);
-  }
-});
+let lastEq = "eq"; // dónde escriben los botones
+for (const [id, prev] of [["eq", "preview"], ["eq2", "preview2"]]) {
+  $(id).addEventListener("focus", () => (lastEq = id));
+  $(id).addEventListener("input", () => {
+    if (!m || !m.r || m.r.you || m.r.over) return;
+    $("eq-error").textContent = "";
+    const v = $(id).value;
+    if (!v.trim()) $(prev).innerHTML = "";
+    else {
+      try { $(prev).innerHTML = toHTML(v); $(prev).classList.remove("stale"); }
+      catch { $(prev).classList.add("stale"); } // deja la última que se pudo leer
+    }
+    draw();
+  });
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      if (id === "eq" && m.r.family.double && !$("eq2").value.trim()) $("eq2").focus();
+      else submit();
+    }
+    if (e.key === "Tab") {
+      // Tab salta al próximo hueco: del numerador al denominador, o afuera del paréntesis
+      const input = e.target, s = input.value, c = input.selectionEnd;
+      const j = s.indexOf(")", c);
+      if (j === -1) return;
+      e.preventDefault();
+      const pos = s.slice(j, j + 3) === ")/(" ? j + 3 : j + 1;
+      input.setSelectionRange(pos, pos);
+    }
+  });
+}
 $("submit").onclick = () => submit();
 
 // Botones: ① es donde queda el cursor (o lo seleccionado), ② el siguiente hueco
 document.querySelectorAll(".keys button").forEach((b) => {
   b.addEventListener("mousedown", (e) => e.preventDefault()); // no robar el foco
   b.onclick = () => {
-    const input = $("eq");
+    const input = $(lastEq);
     if (input.disabled) return;
     const tpl = b.dataset.k;
     const a = input.selectionStart, z = input.selectionEnd;
@@ -442,37 +613,94 @@ function submit(timeUp = false) {
   const r = m.r;
   if (r.you || r.over) return;
   const g = currentGuess();
-  if (!g.f && !timeUp) { $("eq-error").textContent = g.err || "Escribí una función."; return; }
+  if (!g.complete && !timeUp) { $("eq-error").textContent = g.err || "Escribí una función."; return; }
   // escribir la misma f(x) que te dan es un error de lectura, no una respuesta
-  if (g.f && !timeUp && r.given && accuracy(r.given, g.f) >= 97 && accuracy(r.target, r.given) < 90) {
+  if (!timeUp && r.given && accuracy(r.given, g.fns[0]) >= 97 && accuracy(r.targets[0], r.given) < 90) {
     $("eq-error").textContent = `Esa es la f(x) que te dan. Te piden ${r.family.what}.`;
     return;
   }
-  const text = g.f ? $("eq").value.trim() : "";
-  r.you = { f: g.f, text };
-  $("eq").disabled = true;
-  $("submit").disabled = true;
-  if (mode === "guest") net.link.send({ t: "submit", text, n: m.round });
+  if (mode === "practice") return practiceTry(g);
+
+  r.you = { fns: g.fns, text: g.text, at: Math.max(0, elapsed()) };
+  setInputs(false);
+  if (mode === "guest") net.link.send({ t: "submit", text: g.text, n: m.round });
   if (mode === "host") net.link.send({ t: "oppdone" });
-  if (!r.opp) $("opp-status").textContent = mode === "bot" ? "Enviado. Esperando al bot…" : "Enviado. Esperando a tu rival…";
+  if (!r.opp) $("opp-status").textContent = mode === "bot" ? "Enviado. Esperando al bot…" : `Enviado. Esperando a ${oppName().toLowerCase() === "tu rival" ? "tu rival" : oppName()}…`;
   maybeEnd();
 }
 
 function maybeEnd() {
-  if (mode !== "guest" && m.r.you && m.r.opp) endRound();
+  if ((mode === "bot" || mode === "host") && m.r.you && m.r.opp) endRound();
 }
 
-// Puntaje de una respuesta. En integrales se acomoda la constante.
-function score(f) {
+// Puntaje de una respuesta. En integrales se acomoda la constante;
+// con dos funciones, se prueba en los dos órdenes.
+function score(fns) {
   const r = m.r;
-  if (!f) return { acc: 0, shown: null };
-  let g = f;
+  if (!fns || !fns.length) return { acc: 0, shown: [] };
+  const opts = { lenient: r.family.lenient };
+  if (r.family.double) {
+    const [t1, t2] = r.targets;
+    const [g1, g2] = fns;
+    const A = (t, g) => (g ? accuracy(t, g, opts) : 0);
+    const acc = Math.max((A(t1, g1) + A(t2, g2)) / 2, (A(t1, g2) + A(t2, g1)) / 2);
+    return { acc: Math.round(acc * 10) / 10, shown: fns };
+  }
+  let g = fns[0];
   if (r.family.shiftFree) {
-    const off = verticalOffset(r.target, f);
+    const f = g, off = verticalOffset(r.targets[0], f);
     g = (x) => f(x) - off;
   }
-  return { acc: accuracy(r.target, g, { lenient: r.family.lenient }), shown: g };
+  return { acc: accuracy(r.targets[0], g, opts), shown: [g] };
 }
+
+// ---------- práctica ----------
+
+function practiceTry(g) {
+  const r = m.r;
+  r.tries++;
+  const { acc, shown } = score(g.fns);
+  if (acc < SOLVED) {
+    $("eq-error").classList.remove("practice-ok");
+    $("eq-error").textContent = `${acc.toFixed(1)}%. Te falta un poco, seguí probando.`;
+    return;
+  }
+  const secs = Math.max(0.1, elapsed());
+  r.you = { fns: g.fns, text: g.text, shown, at: secs };
+  const { best, isBest } = recordPractice(r.family.id, secs, FAMILIES.map((f) => f.id));
+  m.solved++;
+  $("practice-count").textContent = `${m.solved} ${m.solved === 1 ? "resuelto" : "resueltos"}`;
+  practiceReveal(acc, isBest
+    ? `Resuelto en ${fmtSecs(secs)}. Récord en ${r.family.name}.`
+    : `Resuelto en ${fmtSecs(secs)}. Tu récord en ${r.family.name}: ${fmtSecs(best)}.`, "+5 de experiencia");
+}
+
+$("giveup").onclick = () => {
+  if (mode !== "practice" || m.r.over) return;
+  m.r.you = { fns: [], text: "", shown: [] };
+  practiceReveal(null, "No cuenta como resuelto.", "");
+};
+
+function practiceReveal(acc, text, xpText) {
+  const r = m.r;
+  r.over = true;
+  clearInterval(tick);
+  const answer = r.family.text(r.params);
+  const note = r.family.note ? r.family.note(r.params) : "";
+  $("r-answer").innerHTML = math(answer) + (r.family.shiftFree ? " + C" : "") + (note ? ` <span class="note">${note}</span>` : "");
+  $("r-you").innerHTML = r.you.text ? math(r.you.text) : `<span class="note">sin respuesta</span>`;
+  $("r-you-acc").textContent = acc === null ? "" : `${acc.toFixed(1)}%`;
+  $("r-damage").textContent = text + (r.tries > 1 ? ` ${r.tries} intentos.` : "");
+  $("r-xp").textContent = xpText;
+  $("next").textContent = "Siguiente gráfico";
+  $("next").disabled = false;
+  $("play").hidden = true;
+  $("result").hidden = false;
+  draw();
+  $("next").focus();
+}
+
+// ---------- fin de ronda ----------
 
 // hostLives: en el invitado, las vidas que manda el anfitrión (manda él)
 function endRound(hostLives) {
@@ -481,8 +709,8 @@ function endRound(hostLives) {
   r.over = true;
   clearInterval(tick);
 
-  const you = score(r.you && r.you.f);
-  const opp = score(r.opp && r.opp.f);
+  const you = score(r.you && r.you.fns);
+  const opp = score(r.opp && r.opp.fns);
   r.you.shown = you.shown;
   r.opp.shown = opp.shown;
   const diff = Math.abs(you.acc - opp.acc);
@@ -498,10 +726,13 @@ function endRound(hostLives) {
     net.link.send({ t: "result", n: m.round, text: r.you.text, lives: { host: m.lives.you, guest: m.lives.opp } });
   }
 
+  const xp = recordRound({ acc: you.acc, family: r.family.id, at: r.you.at ?? m.cfg.time });
+  m.xp += xp;
+
   const answer = r.family.text(r.params);
   const note = r.family.note ? r.family.note(r.params) : "";
   const plusC = r.family.shiftFree ? " + C" : "";
-  m.history.push({ round: m.round, prefix: r.family.prefix || "y =", answer, plusC, youAcc: you.acc, oppAcc: opp.acc, loser });
+  m.history.push({ round: m.round, prefix: r.family.double ? "" : r.family.prefix || "y =", answer, plusC, youAcc: you.acc, oppAcc: opp.acc, loser });
 
   const blank = `<span class="note">sin respuesta</span>`;
   $("r-answer").innerHTML = math(answer) + plusC + (note ? ` <span class="note">${note}</span>` : "");
@@ -510,12 +741,14 @@ function endRound(hostLives) {
   $("r-opp").innerHTML = r.opp.text ? math(r.opp.text) : blank;
   $("r-opp-acc").textContent = `${opp.acc.toFixed(1)}%`;
   const d = diff.toFixed(1);
-  const them = mode === "bot" ? "el bot" : "tu rival";
-  $("r-damage").textContent = !loser
+  const them = oppName();
+  const perfect = you.acc >= 100 ? "Ronda perfecta. " : "";
+  $("r-damage").textContent = perfect + (!loser
     ? `Diferencia de ${d}. Hacían falta ${r.margin} para perder una vida: nadie pierde.`
     : loser === "opp"
-      ? `Le sacaste ${d} de ventaja: ${them} pierde una vida.`
-      : `${them[0].toUpperCase() + them.slice(1)} te sacó ${d} de ventaja: perdés una vida.`;
+      ? `Le sacaste ${d} de ventaja: ${them === "El bot" ? "el bot" : them} pierde una vida.`
+      : `${them} te sacó ${d} de ventaja: perdés una vida.`);
+  $("r-xp").textContent = xp ? `+${xp} de experiencia` : "";
 
   const finished = m.lives.you <= 0 || m.lives.opp <= 0;
   $("next").textContent = finished ? "Ver resultado" : "Siguiente ronda";
@@ -526,6 +759,11 @@ function endRound(hostLives) {
   updateLives();
   draw();
   $("next").focus();
+
+  if (mode === "bot" && !finished) {
+    if (loser === "you" && Math.random() < 0.5) botSay(pick(["Fácil.", "Esa la tenía.", "Más rápido la próxima.", "Uno menos."]));
+    if (loser === "opp" && Math.random() < 0.5) botSay(pick(["Bien ahí.", "Uh, esa me la ganaste.", "Buena.", "Ok, ok."]));
+  }
 }
 
 function updateLives() {
@@ -536,13 +774,14 @@ function updateLives() {
 }
 
 $("next").onclick = () => {
+  if (mode === "practice") return nextRound();
   if (m.lives.you <= 0 || m.lives.opp <= 0) return endMatch();
   if (mode === "bot") return nextRound();
   // online: arranca cuando los dos están listos
   m.ready.you = true;
   net.link.send({ t: "ready" });
   $("next").disabled = true;
-  $("opp-status").textContent = "Esperando a tu rival…";
+  $("opp-status").textContent = `Esperando a ${oppName() === "Tu rival" ? "tu rival" : oppName()}…`;
   maybeNext();
 };
 
@@ -552,9 +791,10 @@ function maybeNext() {
 
 function endMatch() {
   const won = m.lives.opp <= 0;
-  const who = mode === "bot" ? `al bot ${m.level.name.toLowerCase()}` : "a tu rival";
-  const whoS = mode === "bot" ? `El bot ${m.level.name.toLowerCase()}` : "Tu rival";
+  const name = oppName();
   const rondas = plural(m.round, "ronda", "rondas");
+  const who = mode === "bot" ? `al bot ${m.level.name.toLowerCase()}` : name === "Tu rival" ? "a tu rival" : `a ${name}`;
+  const whoS = mode === "bot" ? `El bot ${m.level.name.toLowerCase()}` : name;
   $("end-title").textContent = won ? "Ganaste." : "Perdiste.";
   $("end-sub").textContent = won
     ? `Le ganaste ${who} en ${rondas}, con ${plural(m.lives.you, "vida", "vidas")} de sobra.`
@@ -562,20 +802,32 @@ function endMatch() {
   $("history").innerHTML = m.history.map((h) => `
     <tr>
       <td>${h.round}</td>
-      <td><span class="note">${h.prefix}</span> ${math(h.answer)}${h.plusC}</td>
+      <td>${h.prefix ? `<span class="note">${h.prefix}</span> ` : ""}${math(h.answer)}${h.plusC}</td>
       <td class="${h.loser === "opp" ? "win" : ""}">${h.youAcc.toFixed(1)}%</td>
       <td class="${h.loser === "you" ? "win" : ""}">${h.oppAcc.toFixed(1)}%</td>
-      <td class="note">${h.loser ? (h.loser === "you" ? "perdiste una vida" : `${mode === "bot" ? "el bot" : "tu rival"} perdió una vida`) : ""}</td>
+      <td class="note">${h.loser ? (h.loser === "you" ? "perdiste una vida" : "perdió una vida") : ""}</td>
     </tr>`).join("");
-  if (m.rematch.opp) $("end-status").textContent = "Tu rival quiere la revancha.";
+
+  const before = levelOf(profile.xp).level;
+  const matchXp = recordMatch({ won, online: online(), level: m.level.id, livesLeft: m.lives.you, livesTotal: m.cfg.lives });
+  m.xp += matchXp;
+  const L = levelOf(profile.xp);
+  const news = unlockedNow.map((id) => ACHIEVEMENTS.find((a) => a.id === id)).filter(Boolean);
+  $("end-xp").innerHTML = `
+    <div class="prof-level"><span>Nivel ${L.level}${L.level > before ? " · subiste de nivel" : ""}</span><span class="note">+${m.xp} de experiencia</span></div>
+    <div class="xpbar"><div style="width:${100 * L.into / L.need}%"></div></div>
+    ${news.length ? `<p class="new">Logros nuevos: ${news.map((a) => `<b>${a.name}</b>`).join(", ")}</p>` : ""}`;
+
+  if (m.rematch.opp) $("end-status").textContent = `${name} quiere la revancha.`;
   show("end");
+  if (mode === "bot") botSay(won ? pick(["gg. La próxima no te la dejo.", "gg, bien jugado."]) : pick(["gg.", "gg, otra?"]));
 }
 
 $("again").onclick = () => {
-  if (mode === "bot") return startMatch(m.cfg);
+  if (mode === "bot") { startMatch(m.cfg); return; }
   m.rematch.you = true;
   net.link.send({ t: "rematch" });
-  $("end-status").textContent = m.rematch.opp ? "Arrancando…" : "Esperando que tu rival acepte la revancha…";
+  $("end-status").textContent = m.rematch.opp ? "Arrancando…" : "Esperando que acepte la revancha…";
   maybeRematch();
 };
 
@@ -585,6 +837,44 @@ function maybeRematch() {
 
 $("config").onclick = () => leaveRoom();
 $("quit").onclick = () => leaveRoom();
+
+// ---------- chat ----------
+
+function addMsg(kind, name, text) {
+  const row = document.createElement("div");
+  row.className = `msg ${kind}`;
+  if (name) { const b = document.createElement("b"); b.textContent = name; row.append(b); }
+  const span = document.createElement("span");
+  span.textContent = text;
+  row.append(span);
+  $("chat-log").append(row);
+  $("chat-log").scrollTop = $("chat-log").scrollHeight;
+}
+const sysMsg = (text) => addMsg("sys", "", text);
+function clearChat() { $("chat-log").replaceChildren(); }
+
+function sendChat(text) {
+  text = text.trim().slice(0, 200);
+  if (!text || !m) return;
+  addMsg("me", displayName(), text);
+  if (online() && net && net.link) net.link.send({ t: "chat", text });
+  if (mode === "bot" && Math.random() < 0.5) {
+    botSay(pick(["jaja", "Concentrate en el gráfico.", "Ya vas a ver.", "Puede ser.", "Mmm."]), 1300);
+  }
+}
+
+function botSay(text, delay = 700 + Math.random() * 900) {
+  setTimeout(() => {
+    if (mode === "bot" && m) addMsg("them", `Bot ${m.level.name.toLowerCase()}`, text);
+  }, delay);
+}
+
+$("chat-form").onsubmit = (e) => {
+  e.preventDefault();
+  sendChat($("chat-in").value);
+  $("chat-in").value = "";
+};
+document.querySelectorAll(".quick button").forEach((b) => (b.onclick = () => sendChat(b.dataset.say)));
 
 // ---------- calculadora de raíces ----------
 
@@ -604,7 +894,7 @@ function runTool() {
       $("tool-out").textContent = e.message;
     }
   }
-  if (m && m.r) draw();
+  draw();
 }
 
 function drawRoots() {
@@ -613,12 +903,14 @@ function drawRoots() {
 }
 
 $("tool-in").addEventListener("input", runTool);
-$("tool").addEventListener("toggle", () => { if (m && m.r) draw(); });
+$("tool").addEventListener("toggle", draw);
 
 window.addEventListener("resize", () => { if (m && m.r && !$("match").hidden) { plot.resize(); draw(); } });
 
 // ---------- inicio ----------
 
+check();
+renderMe();
 renderSetup();
 const sala = new URLSearchParams(location.search).get("sala");
 if (sala) enterRoom(cleanCode(sala));

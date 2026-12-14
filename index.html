@@ -9,7 +9,14 @@
 <body>
   <header class="top">
     <span class="brand">Duelo de gráficos</span>
-    <button id="quit" class="link" hidden>Abandonar</button>
+    <div class="top-right">
+      <button id="quit" class="link" hidden>Abandonar</button>
+      <button id="me" class="me" title="Tu perfil">
+        <span id="me-avatar"></span>
+        <span id="me-name"></span>
+        <span id="me-level" class="lvl"></span>
+      </button>
+    </div>
   </header>
 
   <!-- Configuración -->
@@ -22,10 +29,11 @@
       <div id="modes" class="options">
         <label><input type="radio" name="mode" value="bot">Contra un bot<small>Elegís el nivel</small></label>
         <label><input type="radio" name="mode" value="online">Online<small>Contra alguien, con un link</small></label>
+        <label><input type="radio" name="mode" value="practice">Práctica<small>Sin rival, contra el reloj</small></label>
       </div>
     </section>
 
-    <section>
+    <section id="families-section">
       <h2>Funciones</h2>
       <div id="families" class="families"></div>
     </section>
@@ -41,7 +49,7 @@
       <div id="levels" class="options"></div>
     </section>
 
-    <div class="two">
+    <div class="two" id="rules-section">
       <section>
         <h2>Vidas</h2>
         <div id="lives" class="options"></div>
@@ -75,20 +83,68 @@
     <button id="lobby-cancel">Cancelar</button>
   </main>
 
+  <!-- Perfil -->
+  <main id="profile" class="screen" hidden>
+    <div class="prof-head">
+      <div class="prof-photo">
+        <span id="prof-avatar"></span>
+        <label class="link-btn">Cambiar foto<input id="prof-file" type="file" accept="image/*" hidden></label>
+        <button id="prof-remove" class="link">Quitar</button>
+      </div>
+      <div class="prof-main">
+        <input id="prof-name" class="prof-name" type="text" maxlength="24" placeholder="Tu nombre" autocomplete="off">
+        <div class="prof-level"><span id="prof-level"></span><span id="prof-xp" class="note"></span></div>
+        <div class="xpbar"><div id="prof-xpbar"></div></div>
+      </div>
+    </div>
+
+    <section>
+      <h2>Estadísticas</h2>
+      <div id="prof-stats" class="stats"></div>
+      <p id="prof-bots" class="note"></p>
+    </section>
+
+    <section>
+      <h2>Práctica</h2>
+      <table class="history">
+        <thead><tr><th>Tipo</th><th>Resueltos</th><th>Mejor tiempo</th><th>Promedio</th></tr></thead>
+        <tbody id="prof-practice"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2 id="prof-ach-title">Logros</h2>
+      <div id="prof-ach" class="achievements"></div>
+    </section>
+
+    <button id="prof-back" class="primary">Volver</button>
+    <p class="note">El perfil se guarda en este navegador.</p>
+  </main>
+
   <!-- Partida -->
   <main id="match" class="screen" hidden>
     <div class="scoreboard">
       <div class="side">
-        <div class="who"><span class="swatch you"></span>Vos</div>
+        <div class="who">
+          <span id="av-you" class="ring you"></span>
+          <span class="who-text"><span id="name-you">Vos</span><span id="lvl-you" class="lvl"></span></span>
+        </div>
         <div id="lives-you" class="hearts"></div>
       </div>
       <div class="center">
         <div id="round-label">Ronda 1</div>
         <div id="timer" class="timer">1:00</div>
       </div>
-      <div class="side right">
-        <div class="who"><span id="opp-name">Rival</span><span class="swatch bot"></span></div>
+      <div class="side right" id="side-opp">
+        <div class="who">
+          <span class="who-text"><span id="opp-name">Rival</span><span id="lvl-opp" class="lvl"></span></span>
+          <span id="av-opp" class="ring opp"></span>
+        </div>
         <div id="lives-opp" class="hearts"></div>
+      </div>
+      <div class="side right" id="side-practice" hidden>
+        <div class="who"><span class="who-text"><span>Práctica</span></span></div>
+        <div id="practice-count" class="note"></div>
       </div>
     </div>
 
@@ -113,11 +169,18 @@
             <input id="eq" type="text" autocomplete="off" spellcheck="false" placeholder="escribí la función">
           </label>
           <div id="preview" class="preview"></div>
+          <div id="eq2-wrap" hidden>
+            <label class="eq">
+              <span>y₂ =</span>
+              <input id="eq2" type="text" autocomplete="off" spellcheck="false" placeholder="la otra función">
+            </label>
+            <div id="preview2" class="preview"></div>
+          </div>
           <div class="keys">
             <button data-k="(①)/(②)" title="Fracción"><span class="frac"><span>a</span><span>b</span></span></button>
             <button data-k="√(①)">√</button>
             <button data-k="|①|">|x|</button>
-            <button data-k="^(①)">xʸ</button>
+            <button data-k="^(①)" title="Exponente: a^b">^</button>
             <button data-k="²">x²</button>
             <button data-k="x"><i>x</i></button>
             <button data-k="e^(①)">eˣ</button>
@@ -128,7 +191,10 @@
             <button data-k="π">π</button>
           </div>
           <p id="eq-error" class="error"></p>
-          <button id="submit" class="primary">Enviar</button>
+          <div class="row">
+            <button id="submit" class="primary">Enviar</button>
+            <button id="giveup" hidden>Ver respuesta</button>
+          </div>
           <p class="hint">Enter envía. Tab pasa del numerador al denominador.</p>
         </div>
 
@@ -136,9 +202,10 @@
           <table class="res">
             <tr><th>Respuesta</th><td id="r-answer"></td></tr>
             <tr><th><span class="swatch you"></span>Vos</th><td><span id="r-you"></span> <span id="r-you-acc" class="acc"></span></td></tr>
-            <tr><th><span class="swatch bot"></span><span id="r-opp-name">Rival</span></th><td><span id="r-opp"></span> <span id="r-opp-acc" class="acc"></span></td></tr>
+            <tr id="r-opp-row"><th><span class="swatch bot"></span><span id="r-opp-name">Rival</span></th><td><span id="r-opp"></span> <span id="r-opp-acc" class="acc"></span></td></tr>
           </table>
           <p id="r-damage" class="damage"></p>
+          <p id="r-xp" class="xp-gain"></p>
           <button id="next" class="primary">Siguiente ronda</button>
         </div>
 
@@ -149,6 +216,8 @@
           <input id="tool-in" type="text" autocomplete="off" spellcheck="false" placeholder="x² − 5x + 6   o   2^x = 8">
           <div id="tool-out" class="tool-out"></div>
         </details>
+
+        <div id="chat-slot-match"></div>
       </div>
     </div>
   </main>
@@ -166,7 +235,25 @@
       <button id="config">Salir</button>
     </div>
     <p id="end-status" class="note"></p>
+    <div id="end-xp" class="end-xp"></div>
+    <div id="chat-slot-end" class="end-chat"></div>
   </main>
+
+  <!-- Chat (se mueve entre la partida y el final) -->
+  <div id="chat" class="chat" hidden>
+    <div class="chat-head">Chat</div>
+    <div id="chat-log" class="chat-log"></div>
+    <div class="quick">
+      <button data-say="Suerte">Suerte</button>
+      <button data-say="Bien ahí">Bien ahí</button>
+      <button data-say="Uff">Uff</button>
+      <button data-say="gg">gg</button>
+    </div>
+    <form id="chat-form" class="chat-form">
+      <input id="chat-in" type="text" maxlength="200" autocomplete="off" placeholder="Escribí un mensaje">
+      <button type="submit">Enviar</button>
+    </form>
+  </div>
 
   <script type="module" src="js/game.js"></script>
 </body>
