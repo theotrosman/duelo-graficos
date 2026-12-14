@@ -1,13 +1,16 @@
 # Duelo de gráficos
 
 Un juego 1 contra 1 contra un bot: aparece un gráfico y hay que escribir su ecuación.
-Gana la ronda el que se acerca más; la diferencia de precisión se descuenta de la vida del otro, y el daño sube con cada ronda.
+Cada uno tiene 3, 4 o 5 vidas. Si uno le saca mucha ventaja al otro en precisión, el otro pierde una vida; si están parejos, nadie pierde. El margen se achica con las rondas.
 
 Antes de empezar se elige:
 
 - qué tipos de funciones aparecen: lineal, cuadrática, módulo, raíz cuadrada, asíntotas (racionales), exponencial, logaritmo, seno y coseno, cúbica;
+- rondas de cálculo: te dan f(x) y escribís su derivada, su inversa o una primitiva (la constante no cuenta);
 - el nivel del bot: fácil, medio, difícil o imposible;
-- el tiempo por ronda.
+- las vidas y el tiempo por ronda.
+
+Mientras escribís, la ecuación se dibuja con fracciones, raíces y potencias de verdad. El botón de fracción arma `(…)/(…)` y Tab pasa del numerador al denominador. Abajo hay una calculadora de raíces: le escribís una función o una ecuación (`x² − 5x + 6`, `2^x = 8`) y marca los ceros en el gráfico.
 
 Se escribe como en la calculadora: `2|x - 3| + 1`, `sqrt(x+4) - 2`, `2/(x-1) + 3`, `2^(x-1)`, `ln(x+2)`, `3sin(2x)`.
 

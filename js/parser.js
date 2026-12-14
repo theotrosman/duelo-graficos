@@ -1,4 +1,5 @@
-// Convierte un texto como "y = 2|x - 3| + 1" en una función f(x).
+// Lee un texto como "y = 2|x - 3| + 1" y lo convierte en un árbol.
+// Con el árbol se puede evaluar (compile) o dibujar lindo (toHTML).
 // Soporta + - * / ^, multiplicación implícita (2x, 3(x+1), 2sin x),
 // |...| para módulo y las funciones de FUNCS.
 
@@ -8,13 +9,16 @@ const FUNCS = {
   sin: Math.sin, sen: Math.sin, cos: Math.cos, tan: Math.tan, tg: Math.tan,
   ln: Math.log, log: Math.log10, exp: Math.exp,
 };
+const ALIAS = { raiz: "sqrt", sen: "sin", tg: "tan" };
 const CONSTS = { pi: Math.PI, e: Math.E };
+const WORDS = Object.keys(FUNCS).concat(Object.keys(CONSTS), ["x"]).sort((a, b) => b.length - a.length);
 
 function tokenize(src) {
   const s = src
     .toLowerCase()
     .replace(/\s+/g, "")
     .replace(/√/g, "sqrt")
+    .replace(/∛/g, "cbrt")
     .replace(/π/g, "pi")
     .replace(/[·×]/g, "*")
     .replace(/÷/g, "/")
@@ -36,16 +40,14 @@ function tokenize(src) {
     } else if (/[a-z]/.test(c)) {
       let j = i;
       while (j < s.length && /[a-z]/.test(s[j])) j++;
-      // Separa palabras pegadas: "2xsin" -> x, sin ; "pix" -> pi, x
+      // separa palabras pegadas: "xsin" -> x, sin ; "pix" -> pi, x
       let word = s.slice(i, j);
       while (word.length) {
-        const name = Object.keys(FUNCS).concat(Object.keys(CONSTS), ["x"])
-          .filter((k) => word.startsWith(k))
-          .sort((a, b) => b.length - a.length)[0];
+        const name = WORDS.find((k) => word.startsWith(k));
         if (!name) throw new Error(`No entiendo "${word}"`);
         if (name === "x") out.push({ t: "x" });
-        else if (name in CONSTS) out.push({ t: "num", v: CONSTS[name] });
-        else out.push({ t: "fn", v: FUNCS[name] });
+        else if (name in CONSTS) out.push({ t: "const", v: name });
+        else out.push({ t: "fn", v: ALIAS[name] || name });
         word = word.slice(name.length);
       }
       i = j;
@@ -59,14 +61,10 @@ function tokenize(src) {
   return out;
 }
 
-export function parse(src) {
+export function parseTree(src) {
   let text = src.trim();
   const eq = text.indexOf("=");
-  if (eq !== -1) {
-    const left = text.slice(0, eq).trim().toLowerCase();
-    if (left !== "y" && left !== "f(x)") throw new Error("Escribí y = ...");
-    text = text.slice(eq + 1);
-  }
+  if (eq !== -1) text = text.slice(eq + 1); // "y =", "f'(x) =", "F(x) =" ...
   if (!text.trim()) throw new Error("Vacío");
 
   const toks = tokenize(text);
@@ -75,21 +73,17 @@ export function parse(src) {
   const peek = () => toks[pos];
   const next = () => toks[pos++];
   const expect = (t) => {
-    if (!peek() || peek().t !== t) throw new Error(`Falta "${t === "|" ? "|" : t}"`);
+    if (!peek() || peek().t !== t) throw new Error(`Falta cerrar "${t}"`);
     pos++;
   };
-
-  // ¿El siguiente token puede empezar un factor? (para multiplicación implícita)
   const startsFactor = (tok) =>
-    tok && (tok.t === "num" || tok.t === "x" || tok.t === "fn" || tok.t === "(" ||
-      (tok.t === "|" && absDepth === 0));
+    tok && ["num", "x", "const", "fn", "("].includes(tok.t) || (tok && tok.t === "|" && absDepth === 0);
 
   function expr() {
     let left = term();
     while (peek() && (peek().t === "+" || peek().t === "-")) {
       const op = next().t;
-      const a = left, b = term();
-      left = op === "+" ? (x) => a(x) + b(x) : (x) => a(x) - b(x);
+      left = { k: op, a: left, b: term() };
     }
     return left;
   }
@@ -100,69 +94,156 @@ export function parse(src) {
       const tok = peek();
       if (tok && (tok.t === "*" || tok.t === "/")) {
         next();
-        const a = left, b = unary();
-        left = tok.t === "*" ? (x) => a(x) * b(x) : (x) => a(x) / b(x);
+        left = { k: tok.t, a: left, b: unary() };
       } else if (startsFactor(tok)) {
-        const a = left, b = power();
-        left = (x) => a(x) * b(x);
+        left = { k: "*", a: left, b: power() };
       } else break;
     }
     return left;
   }
 
   function unary() {
-    if (peek() && peek().t === "-") { next(); const a = unary(); return (x) => -a(x); }
+    if (peek() && peek().t === "-") { next(); return { k: "neg", a: unary() }; }
     if (peek() && peek().t === "+") { next(); return unary(); }
     return power();
   }
 
   function power() {
     const base = primary();
-    if (peek() && peek().t === "^") {
-      next();
-      const ex = unary(); // derecha-asociativo, admite x^-1
-      return (x) => {
-        const b = base(x), e = ex(x);
-        // raíces impares de negativos: x^(1/3)
-        if (b < 0 && !Number.isInteger(e)) {
-          const inv = 1 / e;
-          if (Math.abs(inv - Math.round(inv)) < 1e-9 && Math.round(inv) % 2 !== 0) {
-            return -Math.pow(-b, e);
-          }
-        }
-        return Math.pow(b, e);
-      };
-    }
+    if (peek() && peek().t === "^") { next(); return { k: "^", a: base, b: unary() }; }
     return base;
   }
 
   function primary() {
     const tok = next();
-    if (!tok) throw new Error("Expresión incompleta");
-    if (tok.t === "num") { const v = tok.v; return () => v; }
-    if (tok.t === "x") return (x) => x;
-    if (tok.t === "(") { const a = expr(); expect(")"); return a; }
+    if (!tok) throw new Error("Falta completar");
+    if (tok.t === "num") return { k: "num", v: tok.v };
+    if (tok.t === "const") return { k: "const", v: tok.v };
+    if (tok.t === "x") return { k: "x" };
+    if (tok.t === "(") {
+      if (peek() && peek().t === ")") throw new Error("Paréntesis vacío");
+      const a = expr(); expect(")"); return a;
+    }
     if (tok.t === "|") {
       absDepth++;
       const a = expr();
       absDepth--;
       expect("|");
-      return (x) => Math.abs(a(x));
+      return { k: "fn", f: "abs", a };
     }
     if (tok.t === "fn") {
-      const f = tok.v;
-      // sin(x), sin x, sqrt(x-1), sin^2(x)
-      let ex = null;
-      if (peek() && peek().t === "^") { next(); ex = primary(); }
-      const arg = peek() && (peek().t === "(" || peek().t === "|") ? primary() : power();
-      if (ex) return (x) => Math.pow(f(arg(x)), ex(x));
-      return (x) => f(arg(x));
+      let p = null; // sin^2(x)
+      if (peek() && peek().t === "^") { next(); p = primary(); }
+      const a = peek() && (peek().t === "(" || peek().t === "|") ? primary() : power();
+      return { k: "fn", f: tok.v, a, p };
     }
     throw new Error("Expresión mal formada");
   }
 
-  const fn = expr();
-  if (pos < toks.length) throw new Error("Sobra algo al final");
-  fn(1.2345); // se rompe acá si algo no está definido
+  const tree = expr();
+  if (pos < toks.length) {
+    const t = toks[pos].t;
+    throw new Error(t === ")" ? "Sobra un paréntesis" : "Sobra algo al final");
+  }
+  return tree;
+}
+
+function powf(b, e) {
+  // raíces impares de negativos: x^(1/3)
+  if (b < 0 && !Number.isInteger(e)) {
+    const inv = 1 / e;
+    if (Math.abs(inv - Math.round(inv)) < 1e-9 && Math.round(inv) % 2 !== 0) return -Math.pow(-b, e);
+  }
+  return Math.pow(b, e);
+}
+
+export function compile(n) {
+  switch (n.k) {
+    case "num": { const v = n.v; return () => v; }
+    case "const": { const v = CONSTS[n.v]; return () => v; }
+    case "x": return (x) => x;
+    case "neg": { const a = compile(n.a); return (x) => -a(x); }
+    case "fn": {
+      const f = FUNCS[n.f], a = compile(n.a);
+      if (n.p) { const p = compile(n.p); return (x) => Math.pow(f(a(x)), p(x)); }
+      return (x) => f(a(x));
+    }
+  }
+  const a = compile(n.a), b = compile(n.b);
+  switch (n.k) {
+    case "+": return (x) => a(x) + b(x);
+    case "-": return (x) => a(x) - b(x);
+    case "*": return (x) => a(x) * b(x);
+    case "/": return (x) => a(x) / b(x);
+    case "^": return (x) => powf(a(x), b(x));
+  }
+}
+
+export function parse(src) {
+  const fn = compile(parseTree(src));
+  fn(1.2345);
   return fn;
+}
+
+// ---------- dibujo ----------
+
+const fmt = (v) => String(Math.round(v * 1000) / 1000);
+const paren = (h) => `<span class="p">(</span>${h}<span class="p">)</span>`;
+
+// Devuelve [html, precedencia]. 1 suma, 2 producto, 4 potencia, 5 átomo.
+function render(n) {
+  switch (n.k) {
+    case "num": return [fmt(n.v), 5];
+    case "const": return [n.v === "pi" ? "π" : "e", 5];
+    case "x": return ["<i>x</i>", 5];
+    case "neg": {
+      const [h, p] = render(n.a);
+      return ["−" + (p <= 2 && n.a.k !== "/" ? paren(h) : h), 2];
+    }
+    case "+": case "-": {
+      const [ha] = render(n.a);
+      let [hb, pb] = render(n.b);
+      let op = n.k === "+" ? "+" : "−";
+      if (n.b.k === "neg") { // a + −b  ->  a − b
+        op = op === "+" ? "−" : "+";
+        [hb, pb] = render(n.b.a);
+        if (pb <= 1) hb = paren(hb);
+      } else if (n.k === "-" && pb <= 1) hb = paren(hb);
+      return [`${ha} ${op} ${hb}`, 1];
+    }
+    case "*": {
+      let [ha, pa] = render(n.a);
+      let [hb, pb] = render(n.b);
+      if (pa < 2) ha = paren(ha);
+      if (pb <= 2 && n.b.k !== "/") hb = paren(hb);
+      // 2x, 3sin(x), 2(x+1): sin punto; 2·3, x·2: con punto
+      const startsWithNumber = (m) => m.k === "num" || (m.k === "^" && startsWithNumber(m.a)) || m.k === "neg";
+      const dot = startsWithNumber(n.b) || (n.a.k === "x" && n.b.k === "x") ? "·" : "";
+      return [ha + dot + hb, 2];
+    }
+    case "/": {
+      const [ha] = render(n.a);
+      const [hb] = render(n.b);
+      return [`<span class="frac"><span>${ha}</span><span>${hb}</span></span>`, 5];
+    }
+    case "^": {
+      let [ha, pa] = render(n.a);
+      const [hb] = render(n.b);
+      if (pa < 5 || n.a.k === "/" || n.a.k === "^") ha = paren(ha);
+      return [`${ha}<sup>${hb}</sup>`, 4];
+    }
+    case "fn": {
+      const [h] = render(n.a);
+      if (n.f === "abs") return [`|${h}|`, 5];
+      if (n.f === "sqrt" || n.f === "cbrt") {
+        return [`<span class="root">${n.f === "cbrt" ? "∛" : "√"}<span>${h}</span></span>`, 5];
+      }
+      const name = n.f + (n.p ? `<sup>${render(n.p)[0]}</sup>` : "");
+      return [`${name}${paren(h)}`, 5];
+    }
+  }
+}
+
+export function toHTML(src) {
+  return `<span class="math">${render(parseTree(src))[0]}</span>`;
 }

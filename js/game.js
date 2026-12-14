@@ -1,6 +1,7 @@
-import { parse } from "./parser.js";
+import { parse, toHTML } from "./parser.js";
 import { FAMILIES, byId, perturb } from "./families.js";
-import { makePlot, accuracy, VIEW } from "./plot.js";
+import { makePlot, accuracy, verticalOffset, VIEW } from "./plot.js";
+import { rootsOf, pretty } from "./roots.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -11,37 +12,49 @@ const LEVELS = [
   { id: "imposible", name: "Imposible", desc: "Casi nunca falla", perfect: 0.88, mag: 0.4, changes: 1, time: [6, 14] },
 ];
 const TIMES = [45, 60, 90, 120];
-const MULTS = [1, 1, 1.5, 2, 3, 4, 6, 8, 10];
-const COLORS = { target: "#161616", you: "#1d5bd6", bot: "#d2502a" };
+const LIVES = [3, 4, 5];
+const COLORS = { target: "#161616", given: "#a3a3a3", you: "#1d5bd6", bot: "#d2502a" };
+
+// Cuántos puntos de ventaja hacen falta para sacarle una vida al otro.
+// Empieza generoso y se achica para que la partida termine.
+const margin = (round) => Math.max(6, 25 - 2 * (round - 1));
+
+const math = (text) => { try { return toHTML(text); } catch { return `<span class="mono">${text}</span>`; } };
 
 // ---------- configuración ----------
 
 const saved = JSON.parse(localStorage.getItem("duelo-config") || "null");
-const config = saved || { families: ["lineal", "cuadratica", "modulo", "raiz"], level: "medio", time: 60 };
+const config = { families: ["lineal", "cuadratica", "modulo", "raiz"], level: "medio", time: 60, lives: 3, ...saved };
+config.families = config.families.filter((id) => byId[id]);
 
 function renderSetup() {
-  $("families").innerHTML = FAMILIES.map((f) => `
+  const box = (f) => `
     <label>
       <input type="checkbox" value="${f.id}" ${config.families.includes(f.id) ? "checked" : ""}>
-      <span>${f.name}<small>${f.example}</small></span>
-    </label>`).join("");
+      <span>${f.name}<small>${f.calc ? f.example : math(f.example)}</small></span>
+    </label>`;
+  $("families").innerHTML = FAMILIES.filter((f) => !f.calc).map(box).join("");
+  $("calc-families").innerHTML = FAMILIES.filter((f) => f.calc).map(box).join("");
   $("levels").innerHTML = LEVELS.map((l) => `
     <label><input type="radio" name="level" value="${l.id}" ${config.level === l.id ? "checked" : ""}>
       ${l.name}<small>${l.desc}</small></label>`).join("");
+  $("lives").innerHTML = LIVES.map((n) => `
+    <label><input type="radio" name="lives" value="${n}" ${config.lives === n ? "checked" : ""}>${n} vidas</label>`).join("");
   $("times").innerHTML = TIMES.map((t) => `
-    <label><input type="radio" name="time" value="${t}" ${config.time === t ? "checked" : ""}>
-      ${t} segundos</label>`).join("");
+    <label><input type="radio" name="time" value="${t}" ${config.time === t ? "checked" : ""}>${t} s</label>`).join("");
 }
 
 function readSetup() {
-  config.families = [...document.querySelectorAll("#families input:checked")].map((i) => i.value);
+  config.families = [...document.querySelectorAll("#setup input[type=checkbox]:checked")].map((i) => i.value);
   config.level = document.querySelector("input[name=level]:checked").value;
+  config.lives = Number(document.querySelector("input[name=lives]:checked").value);
   config.time = Number(document.querySelector("input[name=time]:checked").value);
   localStorage.setItem("duelo-config", JSON.stringify(config));
 }
 
-$("all").onclick = () => document.querySelectorAll("#families input").forEach((i) => (i.checked = true));
-$("none").onclick = () => document.querySelectorAll("#families input").forEach((i) => (i.checked = false));
+const allBoxes = () => document.querySelectorAll("#setup input[type=checkbox]");
+$("all").onclick = () => allBoxes().forEach((i) => (i.checked = true));
+$("none").onclick = () => allBoxes().forEach((i) => (i.checked = false));
 
 $("start").onclick = () => {
   readSetup();
@@ -64,22 +77,24 @@ function show(screen) {
 
 function startMatch() {
   const level = LEVELS.find((l) => l.id === config.level);
-  m = { level, hp: { you: 100, bot: 100 }, round: 0, history: [], lastFamily: null };
-  $("bot-name").textContent = `Bot ${level.name.toLowerCase()}`;
-  $("r-bot-name").textContent = `Bot ${level.name.toLowerCase()}`;
-  updateHp();
+  m = { level, lives: { you: config.lives, bot: config.lives }, round: 0, history: [], lastFamily: null };
+  const botName = `Bot ${level.name.toLowerCase()}`;
+  $("bot-name").textContent = botName;
+  $("r-bot-name").textContent = botName;
+  updateLives();
   show("match");
   nextRound();
 }
 
 // Que la curva se vea bien dentro del cuadro
-function visibleEnough(f) {
+function visibleEnough(f, min = 60) {
   let inside = 0;
   for (let i = 0; i <= 200; i++) {
-    const y = f(-VIEW + (2 * VIEW * i) / 200);
+    let y;
+    try { y = f(-VIEW + (2 * VIEW * i) / 200); } catch { y = NaN; }
     if (Number.isFinite(y) && Math.abs(y) < VIEW - 0.5) inside++;
   }
-  return inside > 60;
+  return inside > min;
 }
 
 function nextRound() {
@@ -90,9 +105,11 @@ function nextRound() {
   m.lastFamily = family.id;
 
   let params;
-  for (let tries = 0; tries < 30; tries++) {
+  for (let tries = 0; tries < 40; tries++) {
     params = family.gen();
-    if (visibleEnough(family.f(params))) break;
+    const ok = visibleEnough(family.f(params), family.calc ? 40 : 60) &&
+      (!family.given || visibleEnough(family.given(params), 40));
+    if (ok) break;
   }
 
   // Lo que va a contestar el bot, y cuándo
@@ -103,18 +120,26 @@ function nextRound() {
 
   m.r = {
     family, params, target: family.f(params),
+    given: family.given ? family.given(params) : null,
     bot: { params: botParams, f: family.f(botParams), at: botTime, done: false },
     you: null, started: performance.now(), over: false,
+    margin: margin(m.round),
   };
 
-  const mult = MULTS[Math.min(m.round - 1, MULTS.length - 1)];
-  m.r.mult = mult;
-  $("round-label").textContent = `Ronda ${m.round} · daño ×${mult}`;
-  $("family-label").textContent = family.name;
+  $("round-label").textContent = `Ronda ${m.round} · pierde vida con ${m.r.margin}+ de diferencia`;
+  $("family-label").textContent = family.calc ? `${family.name}. ${family.prompt}` : family.name;
+  if (family.given) {
+    $("given").innerHTML = `<span class="lab">f(x) =</span> ${math(family.givenText(params))}`;
+    $("given").hidden = false;
+  } else {
+    $("given").hidden = true;
+  }
+  $("eq-prefix").textContent = family.prefix || "y =";
   $("eq").value = "";
   $("eq").disabled = false;
   $("submit").disabled = false;
   $("eq-error").textContent = "";
+  $("preview").innerHTML = "";
   $("play").hidden = false;
   $("result").hidden = true;
   $("bot-status").textContent = "El bot está pensando…";
@@ -159,35 +184,67 @@ function currentGuess() {
 }
 
 function draw() {
+  const r = m.r;
   plot.grid();
-  plot.curve(m.r.target, COLORS.target, 3);
-  if (m.r.over) {
-    plot.curve(m.r.bot.f, COLORS.bot, 2, [7, 5]);
-    plot.curve(m.r.you && m.r.you.f, COLORS.you, 2);
-  } else if (!m.r.you) {
-    plot.curve(currentGuess().f, COLORS.you, 2);
+  if (r.family.mirror) plot.curve((x) => x, "#cfcfcf", 1.5, [4, 4]);
+  if (r.given) plot.curve(r.given, COLORS.given, 2.5);
+  if (r.over || !r.given) plot.curve(r.target, COLORS.target, 3);
+  if (r.over) {
+    plot.curve(r.bot.shown, COLORS.bot, 2, [7, 5]);
+    plot.curve(r.you && r.you.shown, COLORS.you, 2);
   } else {
-    plot.curve(m.r.you.f, COLORS.you, 2);
+    plot.curve(r.you ? r.you.f : currentGuess().f, COLORS.you, 2);
   }
+  drawRoots();
 }
 
 $("eq").addEventListener("input", () => {
   if (m.r.you) return;
   $("eq-error").textContent = "";
+  const v = $("eq").value;
+  if (!v.trim()) $("preview").innerHTML = "";
+  else {
+    try { $("preview").innerHTML = toHTML(v); $("preview").classList.remove("stale"); }
+    catch { $("preview").classList.add("stale"); } // deja la última que se pudo leer
+  }
   draw();
 });
 
-$("eq").addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
+$("eq").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submit();
+  if (e.key === "Tab") {
+    // Tab salta al próximo hueco: del numerador al denominador, o afuera del paréntesis
+    const input = e.target, s = input.value, c = input.selectionEnd;
+    const j = s.indexOf(")", c);
+    if (j === -1) return;
+    e.preventDefault();
+    const pos = s.slice(j, j + 3) === ")/(" ? j + 3 : j + 1;
+    input.setSelectionRange(pos, pos);
+  }
+});
 $("submit").onclick = submit;
 
+// Botones: ① es donde queda el cursor (o lo seleccionado), ② el siguiente hueco
 document.querySelectorAll(".keys button").forEach((b) => {
   b.addEventListener("mousedown", (e) => e.preventDefault()); // no robar el foco
   b.onclick = () => {
     const input = $("eq");
     if (input.disabled) return;
-    const k = b.dataset.k;
+    const tpl = b.dataset.k;
     const a = input.selectionStart, z = input.selectionEnd;
-    input.setRangeText(k, a, z, "end");
+    const sel = input.value.slice(a, z);
+    let text, caret;
+    if (!tpl.includes("①")) { text = tpl; caret = text.length; }
+    else if (sel) {
+      text = tpl.replace("①", sel);
+      caret = text.includes("②") ? text.indexOf("②") : text.length;
+      text = text.replace("②", "");
+    } else {
+      caret = tpl.indexOf("①");
+      text = tpl.replace("①", "").replace("②", "");
+    }
+    input.setRangeText(text, a, z, "end");
+    input.setSelectionRange(a + caret, a + caret);
     input.dispatchEvent(new Event("input"));
     input.focus();
   };
@@ -201,10 +258,20 @@ function submit() {
   r.you = { f: g.f, text: $("eq").value.trim(), at: elapsed() };
   $("eq").disabled = true;
   $("submit").disabled = true;
-  $("bot-status").textContent = r.bot.done
-    ? $("bot-status").textContent
-    : "Enviado. Esperando al bot…";
+  if (!r.bot.done) $("bot-status").textContent = "Enviado. Esperando al bot…";
   if (r.bot.done) endRound();
+}
+
+// Puntaje de una respuesta. En integrales se acomoda la constante.
+function score(f) {
+  const r = m.r;
+  if (!f) return { acc: 0, shown: null };
+  let g = f;
+  if (r.family.shiftFree) {
+    const off = verticalOffset(r.target, f);
+    g = (x) => f(x) - off;
+  }
+  return { acc: accuracy(r.target, g, { lenient: r.family.lenient }), shown: g };
 }
 
 function endRound() {
@@ -214,70 +281,71 @@ function endRound() {
   r.bot.done = true;
   clearInterval(tick);
 
-  const youAcc = r.you && r.you.f ? accuracy(r.target, r.you.f) : 0;
-  const botAcc = accuracy(r.target, r.bot.f);
-  const diff = Math.abs(youAcc - botAcc);
+  const you = score(r.you && r.you.f);
+  const bot = score(r.bot.f);
+  if (r.you) r.you.shown = you.shown;
+  r.bot.shown = bot.shown;
+  const diff = Math.abs(you.acc - bot.acc);
 
-  let loser = null, dmg = 0, why = "";
-  if (diff >= 0.5) {
-    loser = youAcc > botAcc ? "bot" : "you";
-    dmg = Math.round(diff * r.mult);
-  } else if (youAcc > 0) {
-    // empate: pierde el más lento
-    const youAt = r.you ? r.you.at : config.time;
-    loser = youAt <= r.bot.at ? "bot" : "you";
-    dmg = Math.round(5 * r.mult);
-    why = " por velocidad";
+  let loser = null;
+  if (diff >= r.margin) {
+    loser = you.acc > bot.acc ? "bot" : "you";
+    m.lives[loser]--;
   }
-  if (loser) m.hp[loser] = Math.max(0, m.hp[loser] - dmg);
 
-  m.history.push({
-    round: m.round, family: r.family.name, answer: r.family.text(r.params),
-    youAcc, botAcc, loser, dmg,
-  });
+  const answer = r.family.text(r.params);
+  const note = r.family.note ? r.family.note(r.params) : "";
+  const plusC = r.family.shiftFree ? " + C" : "";
+  m.history.push({ round: m.round, prefix: r.family.prefix || "y =", answer, note, plusC, youAcc: you.acc, botAcc: bot.acc, loser });
 
-  $("r-answer").textContent = "y = " + r.family.text(r.params);
-  $("r-you").textContent = r.you && r.you.text ? r.you.text : "sin respuesta";
-  $("r-you-acc").textContent = `${youAcc.toFixed(1)}%`;
-  $("r-bot").textContent = r.family.text(r.bot.params);
-  $("r-bot-acc").textContent = `${botAcc.toFixed(1)}%`;
-  $("r-damage").textContent = !loser ? "Empate, nadie recibe daño."
-    : loser === "bot" ? `Ganaste la ronda${why}: el bot pierde ${dmg} de vida.`
-    : `El bot ganó la ronda${why}: perdés ${dmg} de vida.`;
+  $("r-answer").innerHTML = math(answer) + plusC + (note ? ` <span class="note">${note}</span>` : "");
+  $("r-you").innerHTML = r.you && r.you.text ? math(r.you.text) : `<span class="note">sin respuesta</span>`;
+  $("r-you-acc").textContent = `${you.acc.toFixed(1)}%`;
+  $("r-bot").innerHTML = math(r.family.text(r.bot.params));
+  $("r-bot-acc").textContent = `${bot.acc.toFixed(1)}%`;
+  const d = diff.toFixed(1);
+  $("r-damage").textContent = !loser
+    ? `Diferencia de ${d}. Hacían falta ${r.margin} para perder una vida: nadie pierde.`
+    : loser === "bot"
+      ? `Le sacaste ${d} de ventaja: el bot pierde una vida.`
+      : `El bot te sacó ${d} de ventaja: perdés una vida.`;
 
-  const finished = m.hp.you <= 0 || m.hp.bot <= 0;
+  const finished = m.lives.you <= 0 || m.lives.bot <= 0;
   $("next").textContent = finished ? "Ver resultado" : "Siguiente ronda";
   $("play").hidden = true;
   $("result").hidden = false;
   $("bot-status").textContent = "";
-  updateHp();
+  updateLives();
   draw();
   $("next").focus();
 }
 
-function updateHp() {
-  $("hp-you").style.width = m.hp.you + "%";
-  $("hp-bot").style.width = m.hp.bot + "%";
-  $("hp-you-n").textContent = m.hp.you;
-  $("hp-bot-n").textContent = m.hp.bot;
+function updateLives() {
+  for (const who of ["you", "bot"]) {
+    $(`lives-${who}`).innerHTML = Array.from({ length: config.lives }, (_, i) =>
+      `<span class="life ${i < m.lives[who] ? "on" : ""}"></span>`).join("");
+  }
 }
 
 $("next").onclick = () => {
-  if (m.hp.you <= 0 || m.hp.bot <= 0) endMatch();
+  if (m.lives.you <= 0 || m.lives.bot <= 0) endMatch();
   else nextRound();
 };
 
 function endMatch() {
-  const won = m.hp.bot <= 0;
+  const won = m.lives.bot <= 0;
   $("end-title").textContent = won ? "Ganaste." : "Perdiste.";
-  $("end-sub").textContent = `${m.round} ${m.round === 1 ? "ronda" : "rondas"} contra el bot ${m.level.name.toLowerCase()}. Vida final: vos ${m.hp.you}, bot ${m.hp.bot}.`;
+  const rondas = `${m.round} ${m.round === 1 ? "ronda" : "rondas"}`;
+  $("end-sub").textContent = won
+    ? `Le ganaste al bot ${m.level.name.toLowerCase()} en ${rondas}, con ${m.lives.you} ${m.lives.you === 1 ? "vida" : "vidas"} de sobra.`
+    : `El bot ${m.level.name.toLowerCase()} te ganó en ${rondas}. Le quedaban ${m.lives.bot} ${m.lives.bot === 1 ? "vida" : "vidas"}.`;
   $("history").innerHTML = m.history.map((h) => `
     <tr>
       <td>${h.round}</td>
-      <td class="mono">y = ${h.answer}</td>
+      <td><span class="note">${h.prefix}</span> ${math(h.answer)}${h.plusC}</td>
       <td class="${h.loser === "bot" ? "win" : ""}">${h.youAcc.toFixed(1)}%</td>
       <td class="${h.loser === "you" ? "win" : ""}">${h.botAcc.toFixed(1)}%</td>
-      <td>${h.loser ? `${h.dmg} a ${h.loser === "you" ? "vos" : "bot"}` : "—"}</td>
+      <td class="note">${h.loser ? (h.loser === "you" ? "perdiste una vida" : "el bot perdió una vida") : ""}</td>
     </tr>`).join("");
   show("end");
 }
@@ -289,6 +357,35 @@ $("quit").onclick = () => {
   renderSetup();
   show("setup");
 };
+
+// ---------- calculadora de raíces ----------
+
+let toolRoots = [];
+
+function runTool() {
+  const v = $("tool-in").value;
+  toolRoots = [];
+  if (!v.trim()) { $("tool-out").textContent = ""; }
+  else {
+    try {
+      toolRoots = rootsOf(v);
+      $("tool-out").innerHTML = toolRoots.length
+        ? `${toolRoots.length === 1 ? "Raíz" : "Raíces"}: ` + toolRoots.map((x) => `<span class="mono">x = ${pretty(x)}</span>`).join(", ")
+        : "No tiene raíces entre −50 y 50.";
+    } catch (e) {
+      $("tool-out").textContent = e.message;
+    }
+  }
+  if (m && m.r) draw();
+}
+
+function drawRoots() {
+  if (!$("tool").open) return;
+  for (const x of toolRoots) plot.dot(x, 0, "#161616");
+}
+
+$("tool-in").addEventListener("input", runTool);
+$("tool").addEventListener("toggle", () => { if (m && m.r) draw(); });
 
 window.addEventListener("resize", () => { if (m && !$("match").hidden) { plot.resize(); draw(); } });
 
