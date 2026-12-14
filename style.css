@@ -174,3 +174,13 @@ sup .frac { font-size: 1em; }
 .tool input { width: 100%; margin-top: 10px; font: 15px var(--mono); padding: 8px 10px; border: 1px solid #cfcfcf; border-radius: 4px; outline: 0; }
 .tool input:focus { border-color: var(--ink); }
 .tool-out { margin-top: 8px; min-height: 20px; }
+
+.start-row { align-items: center; flex-wrap: wrap; gap: 16px; }
+.join { display: flex; align-items: center; gap: 8px; }
+.join input, .share input { font: 15px var(--mono); padding: 8px 10px; border: 1px solid #cfcfcf; border-radius: 4px; outline: 0; }
+.join input { width: 9ch; text-transform: lowercase; }
+.join input:focus, .share input:focus { border-color: var(--ink); }
+.share { display: flex; gap: 8px; max-width: 560px; margin-bottom: 14px; }
+.share input { flex: 1; min-width: 0; }
+#lobby .note { margin: 0 0 20px; }
+#end-status { margin-top: 14px; }

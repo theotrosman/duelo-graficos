@@ -18,6 +18,14 @@
     <p class="lead">Cada ronda aparece un gráfico y los dos escriben su ecuación. Si uno le saca mucha ventaja al otro en precisión, el otro pierde una vida. Si están parejos, no pasa nada. El margen se achica con las rondas.</p>
 
     <section>
+      <h2>Modo</h2>
+      <div id="modes" class="options">
+        <label><input type="radio" name="mode" value="bot">Contra un bot<small>Elegís el nivel</small></label>
+        <label><input type="radio" name="mode" value="online">Online<small>Contra alguien, con un link</small></label>
+      </div>
+    </section>
+
+    <section>
       <h2>Funciones</h2>
       <div id="families" class="families"></div>
     </section>
@@ -28,8 +36,8 @@
       <p class="hint"><button class="link" id="all">Todas</button> · <button class="link" id="none">Ninguna</button></p>
     </section>
 
-    <section>
-      <h2>Rival</h2>
+    <section id="levels-section">
+      <h2>Nivel del bot</h2>
       <div id="levels" class="options"></div>
     </section>
 
@@ -44,8 +52,27 @@
       </section>
     </div>
 
-    <button id="start" class="primary">Empezar duelo</button>
+    <div class="row start-row">
+      <button id="start" class="primary">Empezar duelo</button>
+      <form id="join-form" class="join" hidden>
+        <span class="note">o entrá con un código</span>
+        <input id="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="código" maxlength="8">
+        <button type="submit">Entrar</button>
+      </form>
+    </div>
     <p id="setup-error" class="error"></p>
+  </main>
+
+  <!-- Sala online -->
+  <main id="lobby" class="screen" hidden>
+    <h1 id="lobby-title">Sala</h1>
+    <p id="lobby-text" class="lead"></p>
+    <div id="lobby-share" class="share" hidden>
+      <input id="lobby-link" type="text" readonly>
+      <button id="copy">Copiar link</button>
+    </div>
+    <p id="lobby-status" class="note"></p>
+    <button id="lobby-cancel">Cancelar</button>
   </main>
 
   <!-- Partida -->
@@ -60,8 +87,8 @@
         <div id="timer" class="timer">1:00</div>
       </div>
       <div class="side right">
-        <div class="who"><span id="bot-name">Bot</span><span class="swatch bot"></span></div>
-        <div id="lives-bot" class="hearts"></div>
+        <div class="who"><span id="opp-name">Rival</span><span class="swatch bot"></span></div>
+        <div id="lives-opp" class="hearts"></div>
       </div>
     </div>
 
@@ -101,13 +128,13 @@
           <table class="res">
             <tr><th>Respuesta</th><td id="r-answer"></td></tr>
             <tr><th><span class="swatch you"></span>Vos</th><td><span id="r-you"></span> <span id="r-you-acc" class="acc"></span></td></tr>
-            <tr><th><span class="swatch bot"></span><span id="r-bot-name">Bot</span></th><td><span id="r-bot"></span> <span id="r-bot-acc" class="acc"></span></td></tr>
+            <tr><th><span class="swatch bot"></span><span id="r-opp-name">Rival</span></th><td><span id="r-opp"></span> <span id="r-opp-acc" class="acc"></span></td></tr>
           </table>
           <p id="r-damage" class="damage"></p>
           <button id="next" class="primary">Siguiente ronda</button>
         </div>
 
-        <p id="bot-status" class="bot-status"></p>
+        <p id="opp-status" class="bot-status"></p>
 
         <details id="tool" class="tool">
           <summary>Calculadora de raíces</summary>
@@ -123,13 +150,14 @@
     <h1 id="end-title"></h1>
     <p id="end-sub" class="lead"></p>
     <table class="history">
-      <thead><tr><th>#</th><th>Respuesta</th><th>Vos</th><th>Bot</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>Respuesta</th><th>Vos</th><th id="h-opp">Rival</th><th></th></tr></thead>
       <tbody id="history"></tbody>
     </table>
     <div class="row">
       <button id="again" class="primary">Revancha</button>
-      <button id="config">Cambiar configuración</button>
+      <button id="config">Salir</button>
     </div>
+    <p id="end-status" class="note"></p>
   </main>
 
   <script type="module" src="js/game.js"></script>
