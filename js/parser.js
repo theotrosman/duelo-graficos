@@ -207,9 +207,11 @@ function render(n) {
       const [ha] = render(n.a);
       let [hb, pb] = render(n.b);
       let op = n.k === "+" ? "+" : "−";
-      if (n.b.k === "neg") { // a + −b  ->  a − b
+      // a + −b  ->  a − b  (también a + −2x)
+      const lead = n.b.k === "neg" ? n.b.a : n.b.k === "*" && n.b.a.k === "neg" ? { k: "*", a: n.b.a.a, b: n.b.b } : null;
+      if (lead) {
         op = op === "+" ? "−" : "+";
-        [hb, pb] = render(n.b.a);
+        [hb, pb] = render(lead);
         if (pb <= 1) hb = paren(hb);
       } else if (n.k === "-" && pb <= 1) hb = paren(hb);
       return [`${ha} ${op} ${hb}`, 1];

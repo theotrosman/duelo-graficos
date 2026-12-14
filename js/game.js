@@ -3,9 +3,10 @@ import { FAMILIES, byId, perturb } from "./families.js";
 import { makePlot, accuracy, verticalOffset, VIEW } from "./plot.js";
 import { rootsOf, pretty } from "./roots.js";
 import { hostRoom, joinRoom, newCode, cleanCode } from "./net.js";
+import { initRoyale, startSolo, hostRoyale, joinRoyale, leaveRoyale, royaleActive } from "./royale.js";
 import {
   profile, save, displayName, levelOf, onChange, ACHIEVEMENTS, unlockedNow, check,
-  recordRound, recordMatch, recordPractice, readAvatar, safeAvatar, avatarEl, toast,
+  recordRound, recordMatch, recordPractice, recordRoyale, readAvatar, safeAvatar, avatarEl, toast,
 } from "./profile.js";
 
 const $ = (id) => document.getElementById(id);
@@ -41,7 +42,10 @@ const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 // ---------- configuración ----------
 
 const saved = JSON.parse(localStorage.getItem("duelo-config") || "null");
-const config = { mode: "bot", families: ["lineal", "cuadratica", "modulo", "raiz"], level: "medio", time: 60, lives: 3, ...saved };
+const config = {
+  mode: "bot", families: ["lineal", "cuadratica", "modulo", "raiz"], level: "medio", time: 60, lives: 3,
+  rTotal: 4, rLives: 2, rTime: 45, ...saved,
+};
 config.families = config.families.filter((id) => byId[id]);
 
 function renderSetup() {
@@ -59,6 +63,11 @@ function renderSetup() {
     <label><input type="radio" name="lives" value="${n}" ${config.lives === n ? "checked" : ""}>${n} vidas</label>`).join("");
   $("times").innerHTML = TIMES.map((t) => `
     <label><input type="radio" name="time" value="${t}" ${config.time === t ? "checked" : ""}>${t} s</label>`).join("");
+  const radios = (id, name, values, cur, label) => ($(id).innerHTML = values.map((v) => `
+    <label><input type="radio" name="${name}" value="${v}" ${cur === v ? "checked" : ""}>${label(v)}</label>`).join(""));
+  radios("r-total", "r-total", [3, 4, 5, 6], config.rTotal, (v) => `${v}`);
+  radios("r-lives", "r-lives", [1, 2, 3], config.rLives, (v) => (v === 1 ? "1 vida" : `${v} vidas`));
+  radios("r-time", "r-time", [30, 45, 60], config.rTime, (v) => `${v} s`);
   const modeInput = document.querySelector(`input[name=mode][value=${config.mode}]`) || document.querySelector("input[name=mode]");
   modeInput.checked = true;
   setupMode();
@@ -66,10 +75,15 @@ function renderSetup() {
 
 function setupMode() {
   const mode = document.querySelector("input[name=mode]:checked").value;
-  $("levels-section").hidden = mode !== "bot";
-  $("rules-section").hidden = mode === "practice";
-  $("join-form").hidden = mode !== "online";
-  $("start").textContent = { bot: "Empezar duelo", online: "Crear sala", practice: "Empezar práctica" }[mode];
+  $("levels-section").hidden = mode !== "bot" && mode !== "royale";
+  $("levels-section").querySelector("h2").textContent = mode === "royale" ? "Nivel de los bots" : "Nivel del bot";
+  $("rules-section").hidden = mode === "practice" || mode === "royale";
+  $("families-section").hidden = mode === "royale";
+  $("calc-families").parentElement.hidden = mode === "royale";
+  $("royale-section").hidden = mode !== "royale";
+  $("join-form").hidden = mode !== "online" && mode !== "royale";
+  $("start-room").hidden = mode !== "royale";
+  $("start").textContent = { bot: "Empezar duelo", online: "Crear sala", practice: "Empezar práctica", royale: "Jugar contra bots" }[mode];
 }
 document.querySelectorAll("input[name=mode]").forEach((i) => i.addEventListener("change", setupMode));
 
@@ -79,6 +93,9 @@ function readSetup() {
   config.level = document.querySelector("input[name=level]:checked").value;
   config.lives = Number(document.querySelector("input[name=lives]:checked").value);
   config.time = Number(document.querySelector("input[name=time]:checked").value);
+  config.rTotal = Number(document.querySelector("input[name=r-total]:checked").value);
+  config.rLives = Number(document.querySelector("input[name=r-lives]:checked").value);
+  config.rTime = Number(document.querySelector("input[name=r-time]:checked").value);
   localStorage.setItem("duelo-config", JSON.stringify(config));
 }
 
@@ -86,8 +103,17 @@ const allBoxes = () => document.querySelectorAll("#setup input[type=checkbox]");
 $("all").onclick = () => allBoxes().forEach((i) => (i.checked = true));
 $("none").onclick = () => allBoxes().forEach((i) => (i.checked = false));
 
+const royaleOpts = () => ({ total: config.rTotal, lives: config.rLives, time: config.rTime, level: config.level });
+
+$("start-room").onclick = () => {
+  readSetup();
+  clearChat();
+  hostRoyale(royaleOpts(), newCode());
+};
+
 $("start").onclick = () => {
   readSetup();
+  if (config.mode === "royale") { clearChat(); startSolo({ ...royaleOpts(), bots: config.rTotal - 1 }); return; }
   if (!config.families.length) { $("setup-error").textContent = "Elegí al menos un tipo de función."; return; }
   $("setup-error").textContent = "";
   clearChat();
@@ -246,7 +272,7 @@ $("copy").onclick = async () => {
   catch { $("lobby-link").select(); }
   setTimeout(() => ($("copy").textContent = "Copiar link"), 1500);
 };
-$("lobby-cancel").onclick = () => leaveRoom();
+$("lobby-cancel").onclick = () => (royaleActive() ? leaveRoyale() : leaveRoom());
 
 function wire(link) {
   link.onClose = () => { if (net) leaveRoom("Tu rival se fue de la sala."); };
@@ -254,6 +280,14 @@ function wire(link) {
     if (!msg || typeof msg !== "object") return;
     const r = m && m.r;
     switch (msg.t) {
+      // la sala es de battle royale: se encarga royale.js
+      case "r-hello": {
+        const n = net;
+        net = null;
+        mode = "royale";
+        joinRoyale(n, { code: cleanCode(String(msg.code || "")) });
+        break;
+      }
       // anfitrión -> invitado
       case "start": startMatch(msg.cfg); break;
       case "round": if (byId[msg.family]) beginRound(byId[msg.family], msg.params, msg.n); break;
@@ -319,15 +353,16 @@ let tick = null;
 let introTimer = null;
 
 function show(screen) {
-  for (const id of ["setup", "lobby", "match", "end", "profile"]) $(id).hidden = id !== screen;
+  for (const id of ["setup", "lobby", "match", "end", "profile", "royale"]) $(id).hidden = id !== screen;
   $("quit").hidden = screen !== "match";
-  $("me").hidden = screen === "match";
+  $("me").hidden = screen === "match" || screen === "royale";
   if (screen === "match") plot.resize();
   // el chat va donde se está jugando, y no en práctica
   const chat = $("chat");
-  chat.hidden = !(m && mode !== "practice" && (screen === "match" || screen === "end"));
-  if (screen === "match") $("chat-slot-match").append(chat);
-  if (screen === "end") $("chat-slot-end").append(chat);
+  const duelChat = m && mode !== "practice" && (screen === "match" || screen === "end");
+  chat.hidden = !(duelChat || (royaleSend && (screen === "royale" || screen === "lobby")));
+  const slot = { match: "chat-slot-match", end: "chat-slot-end", royale: "chat-slot-royale", lobby: "chat-slot-lobby" }[screen];
+  if (slot) $(slot).append(chat);
 }
 
 const oppName = () => (mode === "bot" ? "El bot" : (net && net.opp && net.opp.name) || "Tu rival");
@@ -615,8 +650,10 @@ function submit(timeUp = false) {
   const g = currentGuess();
   if (!g.complete && !timeUp) { $("eq-error").textContent = g.err || "Escribí una función."; return; }
   // escribir la misma f(x) que te dan es un error de lectura, no una respuesta
-  if (!timeUp && r.given && accuracy(r.given, g.fns[0]) >= 97 && accuracy(r.targets[0], r.given) < 90) {
-    $("eq-error").textContent = `Esa es la f(x) que te dan. Te piden ${r.family.what}.`;
+  // avisa una vez; si mandás lo mismo de nuevo, se manda igual
+  if (!timeUp && r.given && r.warned !== g.text && accuracy(r.given, g.fns[0]) >= 97 && accuracy(r.targets[0], r.given) < 90) {
+    r.warned = g.text;
+    $("eq-error").textContent = `Tu curva es casi igual a la f(x) que te dan, y te piden ${r.family.what}. Si igual la querés mandar, tocá Enviar de nuevo.`;
     return;
   }
   if (mode === "practice") return practiceTry(g);
@@ -853,8 +890,11 @@ function addMsg(kind, name, text) {
 const sysMsg = (text) => addMsg("sys", "", text);
 function clearChat() { $("chat-log").replaceChildren(); }
 
+let royaleSend = null; // en el battle royale, el chat lo maneja royale.js
+
 function sendChat(text) {
   text = text.trim().slice(0, 200);
+  if (text && royaleSend) return royaleSend(text);
   if (!text || !m) return;
   addMsg("me", displayName(), text);
   if (online() && net && net.link) net.link.send({ t: "chat", text });
@@ -906,6 +946,24 @@ $("tool-in").addEventListener("input", runTool);
 $("tool").addEventListener("toggle", draw);
 
 window.addEventListener("resize", () => { if (m && m.r && !$("match").hidden) { plot.resize(); draw(); } });
+
+// ---------- battle royale ----------
+
+initRoyale({
+  show,
+  leave: (msg) => { royaleSend = null; leaveRoom(msg); },
+  me: () => ({ name: displayName(), avatar: profile.avatar, level: levelOf(profile.xp).level }),
+  chat: {
+    on: (send) => { royaleSend = send; },
+    off: () => { royaleSend = null; },
+    add: addMsg,
+    sys: sysMsg,
+  },
+  record: recordRoyale,
+  lobby,
+  hostRoom,
+});
+$("r-leave").onclick = () => leaveRoyale();
 
 // ---------- inicio ----------
 

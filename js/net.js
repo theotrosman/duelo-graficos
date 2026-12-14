@@ -47,16 +47,20 @@ const errorText = (e) => ({
 }[e.type] || `Problema de conexión (${e.type || e.message}).`);
 
 // Crea la sala. onGuest(link) se llama cuando entra el rival.
-export async function hostRoom(code, { onGuest, onError }) {
+// max: cuántos invitados acepta (1 en el duelo, más en el battle royale).
+// accepting(): si devuelve false, rechaza (por ejemplo, partida ya empezada).
+export async function hostRoom(code, { onGuest, onError, max = 1, accepting = () => true }) {
   await load();
   const peer = new window.Peer(PREFIX + code);
-  let taken = false;
+  let guests = 0;
   peer.on("error", (e) => onError(errorText(e)));
   peer.on("connection", (conn) => {
     conn.on("open", () => {
-      if (taken) { conn.send({ t: "full" }); setTimeout(() => conn.close(), 300); return; }
-      taken = true;
-      onGuest(wrap(conn));
+      if (guests >= max || !accepting()) { conn.send({ t: "full" }); setTimeout(() => conn.close(), 300); return; }
+      guests++;
+      const link = wrap(conn);
+      conn.on("close", () => guests--);
+      onGuest(link);
     });
   });
   await new Promise((resolve) => peer.on("open", resolve));

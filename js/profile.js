@@ -78,6 +78,8 @@ export const ACHIEVEMENTS = [
   { id: "derivada", name: "Derivador", desc: "Ronda perfecta de derivadas." },
   { id: "inversa", name: "Al revés", desc: "Ronda perfecta de inversas." },
   { id: "integral", name: "Integrador", desc: "Ronda perfecta de integrales." },
+  { id: "royale", name: "Último en pie", desc: "Ganá un battle royale." },
+  { id: "punteria", name: "Puntería", desc: "Eliminá a alguien en el battle royale." },
   { id: "practica10", name: "Constancia", desc: "Resolvé 10 gráficos en práctica." },
   { id: "practicaTodo", name: "Todoterreno", desc: "Resolvé uno de cada tipo en práctica." },
   { id: "foto", name: "Con cara", desc: "Poné una foto de perfil." },
@@ -156,6 +158,17 @@ export function recordMatch({ won, online, level, livesLeft, livesTotal }) {
     s.streak = 0;
   }
   const xp = won ? WIN_XP[online ? "online" : level] : 10;
+  addXp(xp);
+  return xp;
+}
+
+export function recordRoyale({ won, kills, place, players }) {
+  const s = profile.stats;
+  s.royales = (s.royales || 0) + 1;
+  if (won) s.royaleWins = (s.royaleWins || 0) + 1;
+  if (won) unlock("royale");
+  if (kills > 0) unlock("punteria");
+  const xp = 10 + kills * 15 + Math.round(40 * (players - place) / Math.max(1, players - 1)) + (won ? 40 : 0);
   addXp(xp);
   return xp;
 }

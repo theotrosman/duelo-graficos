@@ -30,6 +30,7 @@
         <label><input type="radio" name="mode" value="bot">Contra un bot<small>Elegís el nivel</small></label>
         <label><input type="radio" name="mode" value="online">Online<small>Contra alguien, con un link</small></label>
         <label><input type="radio" name="mode" value="practice">Práctica<small>Sin rival, contra el reloj</small></label>
+        <label><input type="radio" name="mode" value="royale">Battle royale<small>Disparos con funciones</small></label>
       </div>
     </section>
 
@@ -60,8 +61,18 @@
       </section>
     </div>
 
+    <section id="royale-section" hidden>
+      <p class="lead">Todos en un plano con obstáculos. Cada ronda escribís una función y elegís para qué lado tirar: el disparo sale de tu posición y sigue la forma de la curva. Si toca a alguien, le saca una vida. Gana el último en pie.</p>
+      <div class="two">
+        <section><h2>Jugadores</h2><div id="r-total" class="options"></div></section>
+        <section><h2>Vidas</h2><div id="r-lives" class="options"></div></section>
+        <section><h2>Tiempo para apuntar</h2><div id="r-time" class="options"></div></section>
+      </div>
+    </section>
+
     <div class="row start-row">
       <button id="start" class="primary">Empezar duelo</button>
+      <button id="start-room" hidden>Crear sala con amigos</button>
       <form id="join-form" class="join" hidden>
         <span class="note">o entrá con un código</span>
         <input id="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="código" maxlength="8">
@@ -80,7 +91,65 @@
       <button id="copy">Copiar link</button>
     </div>
     <p id="lobby-status" class="note"></p>
-    <button id="lobby-cancel">Cancelar</button>
+    <div id="lobby-players" class="lobby-players" hidden></div>
+    <div class="row">
+      <button id="lobby-start" class="primary" hidden>Empezar</button>
+      <button id="lobby-cancel">Cancelar</button>
+    </div>
+    <div id="chat-slot-lobby" class="end-chat"></div>
+  </main>
+
+  <!-- Battle royale -->
+  <main id="royale" class="screen" hidden>
+    <div class="r-top">
+      <span id="r-round" class="r-round"></span>
+      <span id="r-timer" class="timer"></span>
+      <span id="r-alive" class="note"></span>
+      <button id="r-quit" class="link">Abandonar</button>
+    </div>
+    <canvas id="r-field" class="r-field"></canvas>
+    <div class="r-bottom">
+      <div class="r-left">
+        <div id="r-play">
+          <div class="r-aim">
+            <label class="eq"><span>y =</span><input id="r-eq" type="text" autocomplete="off" spellcheck="false" placeholder="tu disparo"></label>
+            <div id="r-dir" class="dir" title="Para qué lado tirás">
+              <button data-dir="-1">←</button><button data-dir="1">→</button>
+            </div>
+            <button id="r-fire" class="primary">Disparar</button>
+          </div>
+          <div id="r-preview" class="preview"></div>
+          <div id="r-keys" class="keys r-keys">
+            <button data-k="(①)/(②)" title="Fracción"><span class="frac"><span>a</span><span>b</span></span></button>
+            <button data-k="√(①)">√</button>
+            <button data-k="|①|">|x|</button>
+            <button data-k="^(①)" title="Exponente">^</button>
+            <button data-k="²">x²</button>
+            <button data-k="x"><i>x</i></button>
+            <button data-k="sin(①)">sin</button>
+            <button data-k="cos(①)">cos</button>
+            <button data-k="e^(①)">eˣ</button>
+            <button data-k="ln(①)">ln</button>
+          </div>
+          <p id="r-err" class="error"></p>
+          <p class="hint">El disparo sale de tu posición siguiendo la forma de tu función. La línea punteada es la mira. Se frena en obstáculos, bordes y asíntotas, y la función tiene que existir donde estás parado.</p>
+        </div>
+        <div id="r-end" hidden>
+          <h2 id="r-end-title" class="r-end-title"></h2>
+          <p id="r-end-sub"></p>
+          <p id="r-end-xp" class="note"></p>
+          <div class="row">
+            <button id="r-again" class="primary">Otra partida</button>
+            <button id="r-leave">Salir</button>
+          </div>
+          <p id="r-end-status" class="note"></p>
+        </div>
+      </div>
+      <div class="r-right">
+        <div id="r-players" class="r-players"></div>
+        <div id="chat-slot-royale"></div>
+      </div>
+    </div>
   </main>
 
   <!-- Perfil -->
